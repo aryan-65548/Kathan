@@ -1,0 +1,17 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Family recordings and database
+data/
+
+# Dependencies and builds
+node_modules/
+.venv/
+dist/
+
+# Caches and system files
+__pycache__/
+.pytest_cache/
+.DS_Store
