@@ -1,0 +1,249 @@
+"""Tests use the real SDK on a fake network, so they never cost credits."""
+
+import base64
+import io
+import json
+import threading
+import wave
+
+import httpx
+import pytest
+from sarvamai import SarvamAI
+
+from app import sarvam_client
+from app.config import Settings
+from app.sarvam_client import SarvamClient, SarvamError, SpendLimitReached
+
+MESSAGES = [
+    {"role": "system", "content": "You are Kathan."},
+    {"role": "user", "content": "private family story"},
+]
+
+
+def make_wav(seconds):
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b"\0\0" * int(16000 * seconds))
+    return buffer.getvalue()
+
+
+def transcript_reply(text="नमस्ते"):
+    return httpx.Response(200, json={"request_id": "1", "transcript": text})
+
+
+def chat_reply(text="फिर क्या हुआ?", finish_reason="stop"):
+    return httpx.Response(
+        200,
+        json={
+            "id": "1",
+            "created": 1,
+            "model": "sarvam-105b-conversations",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": finish_reason,
+                    "message": {"role": "assistant", "content": text},
+                }
+            ],
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 20, "total_tokens": 1020},
+        },
+    )
+
+
+def speech_reply(audio):
+    encoded = base64.b64encode(audio).decode()
+    return httpx.Response(200, json={"request_id": "1", "audios": [encoded]})
+
+
+def error_reply(status, code="some_error", headers=None):
+    body = {"error": {"code": code, "message": "private family story"}}
+    return httpx.Response(status, json=body, headers=headers)
+
+
+@pytest.fixture
+def waits(monkeypatch):
+    """Record retry waits instead of sleeping."""
+    recorded = []
+    monkeypatch.setattr(sarvam_client.time, "sleep", recorded.append)
+    return recorded
+
+
+@pytest.fixture
+def make_client(tmp_path, waits):
+    """Build a client that gets these replies in order, repeating the last."""
+
+    def build(*replies, spend_limit=100.0, use_cache=True):
+        requests = []
+
+        def handle(request):
+            requests.append(request)
+            reply = replies[min(len(requests), len(replies)) - 1]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        settings = Settings(
+            sarvam_api_key="fake",
+            tts_speaker="test_hi_voice",
+            data_dir=tmp_path,
+            spend_limit=spend_limit,
+        )
+        sdk = SarvamAI(
+            api_subscription_key="fake",
+            httpx_client=httpx.Client(transport=httpx.MockTransport(handle)),
+        )
+        return SarvamClient(settings, sdk, use_cache), requests
+
+    return build
+
+
+def test_transcribe_returns_text_and_records_cost(make_client):
+    client, requests = make_client(transcript_reply(" नमस्ते "))
+    assert client.transcribe(make_wav(5.2)) == "नमस्ते"
+    assert requests[0].url.path == "/speech-to-text"
+    assert b"saaras:v4" in requests[0].content
+    # 5.2 seconds is counted as 6.
+    assert client.estimated_spend() == pytest.approx(6 * 0.49 / 60)
+
+
+@pytest.mark.parametrize("audio", [b"not a wav", make_wav(0), make_wav(31)])
+def test_transcribe_rejects_bad_audio_without_calling(make_client, audio):
+    client, requests = make_client(transcript_reply())
+    with pytest.raises(ValueError):
+        client.transcribe(audio)
+    assert requests == []
+
+
+def test_next_question_uses_v2_and_records_real_tokens(make_client):
+    client, requests = make_client(chat_reply())
+    assert client.next_question(MESSAGES) == "फिर क्या हुआ?"
+    assert requests[0].url.path == "/v2/chat/completions"
+    sent = json.loads(requests[0].content)
+    assert sent["model"] == "sarvam-105b-conversations"
+    assert sent["messages"] == MESSAGES
+    assert sent["max_tokens"] == 120
+    assert client.estimated_spend() == pytest.approx(0.0105)
+
+
+@pytest.mark.parametrize("reply", [chat_reply(""), chat_reply("फिर", "length")])
+def test_unusable_question_fails_but_is_still_counted(make_client, reply):
+    client, _ = make_client(reply)
+    with pytest.raises(SarvamError):
+        client.next_question(MESSAGES)
+    assert client.estimated_spend() > 0
+
+
+def test_speak_returns_decoded_audio(make_client):
+    audio = make_wav(1)
+    client, requests = make_client(speech_reply(audio))
+    assert client.speak("नमस्ते", pace=0.9) == audio
+    assert requests[0].url.path == "/text-to-speech"
+    sent = json.loads(requests[0].content)
+    assert sent["model"] == "bulbul:v4-flash"
+    assert sent["speaker"] == "test_hi_voice"
+    assert sent["pace"] == 0.9
+    assert client.estimated_spend() == pytest.approx(6 * 0.002)
+
+
+@pytest.mark.parametrize("text", ["  ", "a" * 2501])
+def test_speak_rejects_bad_text_without_calling(make_client, text):
+    client, requests = make_client(speech_reply(b"audio"))
+    with pytest.raises(ValueError):
+        client.speak(text)
+    assert requests == []
+
+
+def test_repeats_are_free(make_client):
+    audio = make_wav(1)
+    client, requests = make_client(transcript_reply(), chat_reply(), speech_reply(audio))
+    first = (client.transcribe(audio), client.next_question(MESSAGES), client.speak("नमस्ते"))
+    spent = client.estimated_spend()
+    second = (client.transcribe(audio), client.next_question(MESSAGES), client.speak("नमस्ते"))
+    assert first == second
+    assert len(requests) == 3
+    assert client.estimated_spend() == spent
+
+
+def test_cache_can_be_turned_off(make_client, tmp_path):
+    client, requests = make_client(transcript_reply(), use_cache=False)
+    client.transcribe(make_wav(1))
+    client.transcribe(make_wav(1))
+    assert len(requests) == 2
+    assert not (tmp_path / "cache").exists()
+
+
+def test_temporary_errors_are_retried(make_client, waits):
+    client, requests = make_client(
+        error_reply(503), error_reply(429, headers={"Retry-After": "3"}), transcript_reply()
+    )
+    assert client.transcribe(make_wav(1)) == "नमस्ते"
+    assert len(requests) == 3
+    assert waits == [0.5, 3.0]
+
+
+@pytest.mark.parametrize(
+    ("reply", "attempts", "counted"),
+    [
+        (error_reply(500), 3, False),
+        (httpx.ConnectError("offline"), 3, False),
+        (error_reply(402), 1, False),
+        (error_reply(403), 1, False),
+        (error_reply(429, "seat_budget_exhausted_error"), 1, False),
+        # Sarvam may have charged for these, so they count and are not repeated.
+        (httpx.ReadTimeout("slow"), 1, True),
+        (httpx.Response(200, text="private family story"), 1, True),
+    ],
+)
+def test_failures(make_client, reply, attempts, counted):
+    client, requests = make_client(reply)
+    with pytest.raises(SarvamError) as caught:
+        client.transcribe(make_wav(1))
+    assert len(requests) == attempts
+    assert (client.estimated_spend() > 0) == counted
+    assert "private family story" not in str(caught.value)
+
+
+def test_spend_limit_blocks_new_calls_but_not_cached_ones(make_client):
+    client, requests = make_client(transcript_reply(), spend_limit=0.05)
+    client.transcribe(make_wav(6))
+    with pytest.raises(SpendLimitReached):
+        client.transcribe(make_wav(5))
+    assert client.transcribe(make_wav(6)) == "नमस्ते"
+    assert len(requests) == 1
+
+
+def test_parallel_calls_cannot_pass_the_spend_limit(make_client):
+    client, requests = make_client(transcript_reply(), spend_limit=0.05, use_cache=False)
+    audio = make_wav(6)
+    blocked = []
+
+    def call():
+        try:
+            client.transcribe(audio)
+        except SpendLimitReached:
+            blocked.append(True)
+
+    threads = [threading.Thread(target=call) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(requests) == 1
+    assert len(blocked) == 5
+
+
+def test_usage_file_has_no_family_content(make_client, tmp_path):
+    client, _ = make_client(chat_reply())
+    client.next_question(MESSAGES)
+    record = json.loads((tmp_path / "api_usage.jsonl").read_text(encoding="utf-8"))
+    assert set(record) == {"product", "units", "estimated_cost", "created_at"}
+
+
+def test_missing_key_gives_a_clear_error(tmp_path):
+    client = SarvamClient(Settings(data_dir=tmp_path))
+    with pytest.raises(SarvamError, match="SARVAM_API_KEY"):
+        client.transcribe(make_wav(1))
