@@ -42,6 +42,18 @@ def count(data_dir, table):
         return db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
 
 
+def test_older_database_gets_the_new_column_and_keeps_its_data(data_dir, call_id):
+    with connect(data_dir) as db:
+        db.execute("ALTER TABLE stories DROP COLUMN quote_translation")
+        db.execute("INSERT INTO stories (call_id, title) VALUES (?, 'Kept')", (call_id,))
+    create_tables(data_dir)
+    create_tables(data_dir)
+    with connect(data_dir) as db:
+        story = db.execute("SELECT * FROM stories").fetchone()
+    assert story["title"] == "Kept"
+    assert story["quote_translation"] is None
+
+
 def test_new_call_has_safe_defaults(data_dir, call_id):
     with connect(data_dir) as db:
         call = db.execute("SELECT * FROM calls WHERE id = ?", (call_id,)).fetchone()

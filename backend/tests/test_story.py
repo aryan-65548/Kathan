@@ -1,5 +1,9 @@
 """Tests for building a story in saved steps, with made-up words and no Redis."""
 
+import json
+import re
+import unicodedata
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -7,14 +11,27 @@ import pytest
 from app import story, worker
 from app.config import Settings
 from app.db import connect, create_tables
+from app.prompts.story_writer import STORY_PROMPT
 from app.sarvam_client import SarvamError
-from app.story import build_story, mark_failed, split_text, unfinished_calls
+from app.story import (
+    StoryError,
+    build_story,
+    find_quote,
+    mark_failed,
+    split_text,
+    unfinished_calls,
+)
 
 
 @pytest.fixture
 def data_dir(tmp_path):
     create_tables(tmp_path)
     return tmp_path
+
+
+def written(title="A title", summary="A summary.", quote="पहला जवाब", **changes):
+    reply = {"title": title, "summary": summary, "quote": quote, **changes}
+    return json.dumps(reply, ensure_ascii=False)
 
 
 class FakeSarvam:
@@ -25,6 +42,12 @@ class FakeSarvam:
     def __init__(self):
         self.translated = []
         self.fail_after = None
+        self.replies = []
+        self.asked = []
+
+    def write_story(self, messages):
+        self.asked.append(messages)
+        return self.replies.pop(0) if self.replies else written()
 
     def translate(self, text, source, target):
         assert len(text) <= self.translate_limit
@@ -144,7 +167,12 @@ def test_nothing_is_translated_when_nothing_was_said(sarvam, data_dir):
     call_id = add_call(data_dir, answers=("", ""))
     build_story(sarvam, data_dir, call_id)
     assert sarvam.translated == []
-    assert read_story(data_dir, call_id)["translated_text"] == ""
+    assert sarvam.asked == []
+    saved = read_story(data_dir, call_id)
+    assert saved["translated_text"] == ""
+    assert saved["title"] is None
+    assert saved["quote_translation"] is None
+    assert read_status(data_dir, call_id) == "ready"
 
 
 @pytest.mark.parametrize(
@@ -169,6 +197,115 @@ def test_split_text_never_loses_words_or_passes_the_limit(limit):
     pieces = split_text(text, limit)
     assert all(0 < len(piece) <= limit for piece in pieces)
     assert "".join("".join(pieces).split()) == "".join(text.split())
+
+
+def test_title_summary_and_real_quote_are_saved(sarvam, data_dir):
+    call_id = add_call(data_dir)
+    sarvam.replies = ["```json\n" + written(quote=" दूसरा  जवाब ") + "\n```"]
+    build_story(sarvam, data_dir, call_id)
+    saved = read_story(data_dir, call_id)
+    assert saved["title"] == "A title"
+    assert saved["summary"] == "A summary."
+    assert saved["quote"] == "दूसरा जवाब"
+    assert saved["quote_translation"] == "<दूसरा जवाब>"
+    assert len(sarvam.asked) == 1
+    prompt = sarvam.asked[0][0]["content"]
+    assert "The elder is नमूना. The family calls them दादी." in prompt
+    assert "<transcript>\nपहला जवाब\nदूसरा जवाब\n</transcript>" in prompt
+    assert "<translation>\n<पहला जवाब>\n<दूसरा जवाब>\n</translation>" in prompt
+
+
+def test_familys_words_cannot_fill_in_the_prompt(sarvam, data_dir):
+    call_id = add_call(data_dir, answers=("{translated_text} {title}",))
+    sarvam.replies = [written(quote="")]
+    build_story(sarvam, data_dir, call_id)
+    assert "<transcript>\n{translated_text} {title}\n</transcript>" in str(
+        sarvam.asked[0][0]["content"]
+    )
+
+
+def test_invented_quote_gets_one_more_chance(sarvam, data_dir):
+    call_id = add_call(data_dir)
+    sarvam.replies = [written(quote="मैंने यह कभी नहीं कहा"), written(title="Second")]
+    build_story(sarvam, data_dir, call_id)
+    saved = read_story(data_dir, call_id)
+    assert (saved["title"], saved["quote"]) == ("Second", "पहला जवाब")
+    assert [message["role"] for message in sarvam.asked[1]] == ["user", "assistant", "user"]
+    assert "not in the original transcript" in sarvam.asked[1][2]["content"]
+
+
+@pytest.mark.parametrize("second", [written(quote="झूठ"), "not json"])
+def test_invented_quote_is_never_shown(sarvam, data_dir, second):
+    call_id = add_call(data_dir)
+    sarvam.replies = [written(quote="झूठ"), second]
+    build_story(sarvam, data_dir, call_id)
+    saved = read_story(data_dir, call_id)
+    assert saved["title"] == "A title"
+    assert saved["quote"] is None
+    assert saved["quote_translation"] is None
+    assert len(sarvam.asked) == 2
+    assert read_status(data_dir, call_id) == "ready"
+
+
+def test_story_may_have_no_quote(sarvam, data_dir):
+    call_id = add_call(data_dir)
+    sarvam.replies = [written(quote="")]
+    build_story(sarvam, data_dir, call_id)
+    assert read_story(data_dir, call_id)["quote"] is None
+    assert len(sarvam.asked) == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "sorry", "{", "[1]", "{}", written(title=" "), written(summary=None), written(quote=5)],
+)
+def test_bad_reply_is_tried_again(sarvam, data_dir, bad):
+    call_id = add_call(data_dir)
+    sarvam.replies = [bad, written()]
+    build_story(sarvam, data_dir, call_id)
+    assert read_story(data_dir, call_id)["title"] == "A title"
+
+    other = add_call(data_dir)
+    sarvam.replies = [bad, bad]
+    with pytest.raises(StoryError):
+        build_story(sarvam, data_dir, other)
+    assert read_story(data_dir, other)["last_step"] == "translate"
+    assert read_status(data_dir, other) == "processing"
+
+
+SPOKEN = "मुझे आम बहुत पसंद था।\nमेरी नानी, रोज़  शाम को आती थीं।"
+
+
+@pytest.mark.parametrize(
+    ("quote", "found"),
+    [
+        ("मुझे आम बहुत पसंद था।", "मुझे आम बहुत पसंद था।"),
+        ("आम बहुत पसंद था", "आम बहुत पसंद था"),
+        ("“मेरी नानी, रोज़ शाम को आती थीं।”", "मेरी नानी, रोज़ शाम को आती थीं।"),
+        ("मेरी  नानी", "मेरी नानी"),
+        ("", None),
+        ("।", None),
+        ("मुझे सेब बहुत पसंद था।", None),
+        ("मुझे आम बहुत पसंद थ", None),  # Cut in the middle of a word.
+        ("झे आम", None),
+        ("पसंद था। मेरी नानी", None),  # Joins two different answers.
+    ],
+)
+def test_find_quote(quote, found):
+    assert find_quote(quote, SPOKEN) == found
+
+
+def test_find_quote_accepts_both_ways_of_storing_a_letter():
+    single, double = "पे\u095c", "पे\u0921\u093c"
+    assert single != double
+    assert find_quote(double, single) == find_quote(single, double)
+    assert find_quote(double, single) == unicodedata.normalize("NFC", double)
+
+
+def test_prompt_matches_the_design():
+    text = (Path(__file__).parents[2] / "prompt.md").read_text(encoding="utf-8")
+    section = text.split("## B4.")[1]
+    assert re.search(r"```text\n(.*?)```", section, re.DOTALL)[1] == STORY_PROMPT
 
 
 def test_failure_keeps_finished_steps_and_continues_from_there(sarvam, data_dir, steps):

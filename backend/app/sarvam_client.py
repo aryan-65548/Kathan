@@ -27,9 +27,11 @@ MAX_AUDIO_SECONDS = 30
 MAX_SPEECH_CHARACTERS = 2500
 # The most characters each translation model accepts in one request.
 TRANSLATE_LIMITS = {"mayura:v1": 1000, "sarvam-translate:v1": 2000}
+# Room for the model's reasoning as well as the story itself.
+STORY_MAX_TOKENS = 4096
 MAX_RETRIES = 2
 MAX_RETRY_WAIT = 5.0
-TIMEOUT_SECONDS = {"stt": 30, "chat": 20, "tts": 30, "translate": 30}
+TIMEOUT_SECONDS = {"stt": 30, "chat": 20, "tts": 30, "translate": 30, "story": 120}
 
 # Pay-as-you-go prices in rupees before GST, checked 25 December 2026.
 # One credit is treated as one rupee. The chat price is introductory and is
@@ -103,29 +105,26 @@ class SarvamClient:
         if cached is not None:
             return cached.decode("utf-8")
 
-        # Bytes are a safe upper guess for tokens. The real count replaces it.
-        most_input = len(content.encode("utf-8"))
-        response = self._call(
-            "chat",
-            most_input + max_tokens,
-            _chat_cost(most_input, max_tokens),
-            lambda sdk, options: sdk.chat.completions_v2(
-                messages=messages,
-                model=model,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                request_options=options,
-            ),
-            measure=_measure_chat,
+        text = self._chat(
+            "chat", messages, model=model, temperature=temperature, max_tokens=max_tokens
         )
-        choice = response.choices[0] if response.choices else None
-        text = ((choice and choice.message.content) or "").strip()
-        if not text:
-            raise SarvamError("Sarvam returned an empty question")
-        if choice.finish_reason == "length":
-            raise SarvamError("Sarvam's question was cut off")
         self._write_cache(key, text.encode("utf-8"))
         return text
+
+    def write_story(self, messages: list[dict[str, str]]) -> str:
+        """Return the story writer's reply, which should be JSON.
+
+        This is never cached, so trying again can give a better reply.
+        """
+        return self._chat(
+            "story",
+            messages,
+            model=self.settings.story_model,
+            temperature=0.2,
+            max_tokens=STORY_MAX_TOKENS,
+            reasoning_effort="low",
+            response_format={"type": "json_object"},
+        )
 
     def speak(self, text: str, language_code: str = "hi-IN", pace: float = SPEECH_PACE) -> bytes:
         """Turn text into WAV audio."""
@@ -209,6 +208,27 @@ class SarvamClient:
         """Total estimated cost of every recorded call, in rupees."""
         with connect(self.settings.data_dir) as db:
             return db.execute("SELECT total(estimated_cost) FROM api_usage").fetchone()[0]
+
+    def _chat(self, product, messages, *, max_tokens, **parameters) -> str:
+        """Send chat messages and return the whole reply."""
+        # Bytes are a safe upper guess for tokens. The real count replaces it.
+        most_input = len(json.dumps(messages, ensure_ascii=False).encode("utf-8"))
+        response = self._call(
+            product,
+            most_input + max_tokens,
+            _chat_cost(most_input, max_tokens),
+            lambda sdk, options: sdk.chat.completions_v2(
+                messages=messages, max_tokens=max_tokens, request_options=options, **parameters
+            ),
+            measure=_measure_chat,
+        )
+        choice = response.choices[0] if response.choices else None
+        text = ((choice and choice.message.content) or "").strip()
+        if not text:
+            raise SarvamError("Sarvam returned an empty reply")
+        if choice.finish_reason == "length":
+            raise SarvamError("Sarvam's reply was cut off")
+        return text
 
     def _call(self, product, units, most_cost, send, measure=None):
         """Call Sarvam within the spending limit, retry, and record the cost."""

@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS stories (
     title TEXT,
     summary TEXT,
     quote TEXT,
+    quote_translation TEXT,
     original_text TEXT,
     translated_text TEXT,
     target_language TEXT,
@@ -83,6 +84,10 @@ def create_tables(data_dir: Path) -> None:
         # Lets the app keep reading while the background worker writes.
         db.execute("PRAGMA journal_mode = WAL")
         db.executescript(TABLES)
+        # This column was added later, so databases made before it need it too.
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(stories)")}
+        if "quote_translation" not in columns:
+            db.execute("ALTER TABLE stories ADD COLUMN quote_translation TEXT")
 
 
 @contextmanager

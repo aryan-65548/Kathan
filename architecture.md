@@ -139,7 +139,7 @@ kathan/
 | `elders` | `id`, `name`, `address_as`, `language_code`, `created_at` |
 | `calls` | `id`, `elder_id`, `family_name`, `status`, `topics`, `recipients`, `consented_at`, `started_at`, `ended_at` |
 | `turns` | `id`, `call_id`, `position`, `speaker`, `text`, `audio_path`, `created_at` |
-| `stories` | `id`, `call_id`, `title`, `summary`, `quote`, `original_text`, `translated_text`, `target_language`, `last_step` |
+| `stories` | `id`, `call_id`, `title`, `summary`, `quote`, `quote_translation`, `original_text`, `translated_text`, `target_language`, `last_step` |
 | `family_questions` | `id`, `story_id`, `asked_by`, `text`, `translated_text`, `used_in_call_id` |
 | `api_usage` | `id`, `call_id`, `product`, `units`, `estimated_cost`, `created_at` |
 

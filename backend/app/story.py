@@ -1,14 +1,25 @@
 """Turn a finished call into a story, one saved step at a time."""
 
+import json
 import re
+import unicodedata
 from pathlib import Path
 
 from app.conversation import CallNotFound, read_call
 from app.db import connect
+from app.prompts.story_writer import build_story_prompt
 from app.sarvam_client import SarvamClient
 
 # The language the family reads.
 TARGET_LANGUAGE = "en-IN"
+TARGET_LANGUAGE_NAME = "English"
+
+# How often the story writer may try before its quote is left out.
+WRITING_ATTEMPTS = 2
+
+
+class StoryError(Exception):
+    """The story writer gave no usable reply. The message has no family content."""
 
 
 def build_story(client: SarvamClient, data_dir: Path, call_id: int) -> None:
@@ -104,11 +115,109 @@ def _translate(client: SarvamClient, call: dict, story: dict) -> dict:
     return {"translated_text": "\n".join(lines), "target_language": TARGET_LANGUAGE}
 
 
+def _write(client: SarvamClient, call: dict, story: dict) -> dict:
+    """Write the title and summary, and choose a quote the elder really said."""
+    original = story["original_text"]
+    if not original:
+        return {"title": None, "summary": None, "quote": None}
+
+    prompt = build_story_prompt(
+        elder_name=" ".join(call["elder_name"].split()),
+        address_as=" ".join(call["address_as"].split()),
+        target_language=TARGET_LANGUAGE_NAME,
+        original_text=original,
+        translated_text=story["translated_text"],
+    )
+    messages = [{"role": "user", "content": prompt}]
+    best = None
+    for _ in range(WRITING_ATTEMPTS):
+        reply = client.write_story(messages)
+        written = _parse_reply(reply)
+        if written is None:
+            problem = "That was not valid JSON with a title, a summary and a quote."
+        else:
+            wanted = written["quote"]
+            written["quote"] = find_quote(wanted, original)
+            if written["quote"] or not wanted:
+                return written
+            best = written
+            problem = "The quote is not in the original transcript exactly as you wrote it."
+        messages = [
+            *messages,
+            {"role": "assistant", "content": reply},
+            {"role": "user", "content": f"{problem} Return the corrected JSON only."},
+        ]
+    if best is None:
+        raise StoryError("The story writer did not return valid JSON")
+    # The title and summary are fine. A quote that was never said is not.
+    return best
+
+
+def _parse_reply(reply: str) -> dict | None:
+    """Return the title, summary and quote, or None if the reply is unusable."""
+    # Some models put JSON inside a code block.
+    match = re.search(r"\{.*\}", reply, re.DOTALL)
+    try:
+        data = json.loads(match[0]) if match else None
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    written = {name: data.get(name) for name in ("title", "summary", "quote")}
+    if not all(isinstance(value, str) for value in written.values()):
+        return None
+    written = {name: " ".join(value.split()) for name, value in written.items()}
+    return written if written["title"] and written["summary"] else None
+
+
+def find_quote(quote: str, original_text: str) -> str | None:
+    """Return the quote as the elder said it, or None if they did not say it.
+
+    Only extra spaces are ignored. The quote must be whole words from one answer.
+    """
+    # The same Hindi letter can be stored in two ways. NFC makes them equal.
+    quote = " ".join(unicodedata.normalize("NFC", quote).split()).strip("\"'“”‘’ ")
+    if not quote:
+        return None
+    for line in unicodedata.normalize("NFC", original_text).splitlines():
+        line = " ".join(line.split())
+        start = line.find(quote)
+        while start >= 0:
+            before, after = line[:start][-1:], line[start + len(quote) :][:1]
+            if _is_edge(before) and (_is_edge(after) or _is_edge(quote[-1])):
+                return quote
+            start = line.find(quote, start + 1)
+    return None
+
+
+def _is_edge(character: str) -> bool:
+    """True for nothing, a space or punctuation, but not for letters or vowel signs."""
+    return not character or unicodedata.category(character)[0] in "ZP"
+
+
+def _translate_quote(client: SarvamClient, call: dict, story: dict) -> dict:
+    """Translate the quote by itself, so the page can show both."""
+    quote = story["quote"]
+    if not quote:
+        return {"quote_translation": None}
+    source = call["language_code"]
+    if source == TARGET_LANGUAGE:
+        return {"quote_translation": quote}
+    pieces = split_text(quote, client.translate_limit)
+    return {
+        "quote_translation": " ".join(
+            client.translate(piece, source, TARGET_LANGUAGE) for piece in pieces
+        )
+    }
+
+
 # In order. Each step gets the client, the call and the story so far, and returns
 # the story columns to save. The names are stored in last_step, so do not rename them.
 STEPS = {
     "assemble": _assemble,
     "translate": _translate,
+    "write": _write,
+    "translate_quote": _translate_quote,
 }
 
 

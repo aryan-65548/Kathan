@@ -159,6 +159,26 @@ def test_speak_rejects_bad_text_without_calling(make_client, text):
     assert requests == []
 
 
+def test_write_story_asks_for_json_and_is_never_cached(make_client):
+    client, requests = make_client(chat_reply('{"title": "a"}'))
+    assert client.write_story(MESSAGES) == '{"title": "a"}'
+    client.write_story(MESSAGES)
+    assert len(requests) == 2
+    assert requests[0].url.path == "/v2/chat/completions"
+    sent = json.loads(requests[0].content)
+    assert sent["model"] == "sarvam-105b"
+    assert sent["response_format"] == {"type": "json_object"}
+    assert sent["max_tokens"] == 4096
+    assert client.estimated_spend() == pytest.approx(0.021)
+
+
+@pytest.mark.parametrize("reply", [chat_reply(""), chat_reply('{"title', "length")])
+def test_unusable_story_is_an_error(make_client, reply):
+    client, _ = make_client(reply)
+    with pytest.raises(SarvamError):
+        client.write_story(MESSAGES)
+
+
 def translation_reply(text="In my village."):
     body = {"request_id": "1", "translated_text": text, "source_language_code": "hi-IN"}
     return httpx.Response(200, json=body)
