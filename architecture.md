@@ -166,7 +166,7 @@ kathan/
 | POST | `/api/stories/{id}/questions` | A family member asks back, which creates the call that asks it |
 | GET | `/api/audio/{turn_id}` | Play a recording |
 
-Everything except `health` and `login` needs the session cookie. A phone provider cannot enter a passcode, so optional phone requests must be checked with that provider's own signature or token.
+Everything except `health` and `login` needs the session cookie, including the React pages, so the login page is a small page served by FastAPI. After 10 wrong passcodes in ten minutes, an address has to wait. A phone provider cannot enter a passcode, so optional phone requests must be checked with that provider's own signature or token.
 
 ## Sarvam integration
 
@@ -245,6 +245,7 @@ The app limits one answer to three minutes and shows the time remaining.
 | `REDIS_URL` | Queue connection |
 | `DATA_DIR` | Database and audio location |
 | `SPEND_LIMIT` | Stops Sarvam calls at this estimated cost |
+| `DOMAIN` | The site's address, for HTTPS online |
 
 ## Main decisions
 

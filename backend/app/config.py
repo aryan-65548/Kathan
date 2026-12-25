@@ -32,7 +32,7 @@ def read_env_file(path: Path) -> dict[str, str]:
         if not line or line.startswith("#") or "=" not in line:
             continue
         name, value = line.split("=", 1)
-        values[name.strip()] = value.strip().strip("\"'")
+        values[name.strip()] = value.strip()
     return values
 
 
@@ -41,7 +41,8 @@ def load_settings(env_file: Path = PROJECT_ROOT / ".env") -> Settings:
     values = {**read_env_file(env_file), **os.environ}
     chosen = {}
     for name in Settings.__dataclass_fields__:
-        value = values.get(name.upper(), "").strip()
+        # Docker passes quotes on as they are, so they are removed for both sources.
+        value = values.get(name.upper(), "").strip().strip("\"'")
         if value:
             chosen[name] = value
 

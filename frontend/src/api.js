@@ -3,9 +3,16 @@ const TIMEOUT_MS = 30_000
 // three-minute answer, but never waits forever.
 const KATHAN_TIMEOUT_MS = 90_000
 
-/** Throws an Error if the request fails. error.status is set if the backend answered. */
-async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
+/**
+ * Throws an Error if the request fails. error.status is set if the backend answered.
+ * Without a session it also opens the login page, unless stay is true.
+ */
+async function request(path, { timeout = TIMEOUT_MS, stay = false, ...options } = {}) {
   const response = await fetch(`/api${path}`, { ...options, signal: AbortSignal.timeout(timeout) })
+  if (response.status === 401 && !stay) {
+    const next = encodeURIComponent(location.pathname + location.search)
+    location.replace(`/login?next=${next}`)
+  }
   if (!response.ok) {
     const error = new Error(`Request to ${path} failed: ${response.status}`)
     error.status = response.status
@@ -52,6 +59,8 @@ export function sendTurn(callId, position, recording) {
     method: 'POST',
     headers: { 'Content-Type': recording.type || 'application/octet-stream' },
     body: recording,
+    // Leaving the page would lose the recording.
+    stay: true,
     timeout: KATHAN_TIMEOUT_MS,
   })
 }

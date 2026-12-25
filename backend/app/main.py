@@ -4,11 +4,12 @@ import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
+from urllib.parse import parse_qs
 
 import fastapi
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 from redis.exceptions import RedisError
 
@@ -21,7 +22,18 @@ from app.archive import (
     read_story,
 )
 from app.audio import AudioError
-from app.config import Settings, load_settings
+from app.auth import (
+    COOKIE_NAME,
+    SESSION_SECONDS,
+    Gate,
+    GuessLimit,
+    login_page,
+    make_session,
+    passcode_matches,
+    safe_next,
+    setup_problem,
+)
+from app.config import PROJECT_ROOT, Settings, load_settings
 from app.conversation import (
     CallConflict,
     CallNotFound,
@@ -38,6 +50,10 @@ from app.worker import queue_story
 
 # Three minutes of browser audio is normally well under 10 MB.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+MAX_LOGIN_BYTES = 10_000
+
+# The built React app. During development, Vite serves the pages instead.
+PAGES_DIR = PROJECT_ROOT / "frontend" / "dist"
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -47,6 +63,11 @@ app = FastAPI(title="Kathan")
 @lru_cache
 def get_settings() -> Settings:
     return load_settings()
+
+
+# Looks the function up each time, so tests can replace it.
+app.add_middleware(Gate, get_settings=lambda: get_settings())
+guess_limit = GuessLimit()
 
 
 # One shared client, so every request counts towards the same spending limit.
@@ -96,6 +117,41 @@ class Consent(BaseModel):
 @app.get("/api/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/login")
+def show_login(next: str = "/"):
+    return HTMLResponse(login_page(safe_next(next)))
+
+
+@app.post("/api/login")
+async def login(request: Request, settings: AppSettings):
+    """Check the passcode from the login page and start a session."""
+    form = parse_qs((await _read_body(request, MAX_LOGIN_BYTES)).decode("utf-8", "replace"))
+    passcode = form.get("passcode", [""])[0]
+    target = safe_next(form.get("next", ["/"])[0])
+
+    problem = setup_problem(settings)
+    if problem:
+        return HTMLResponse(login_page(target, problem), 503)
+    address = request.client.host if request.client else ""
+    if not guess_limit.allow(address):
+        problem = "Too many attempts. Please wait ten minutes."
+        return HTMLResponse(login_page(target, problem), 429)
+    if not passcode_matches(settings, passcode):
+        return HTMLResponse(login_page(target, "That passcode is not right."), 401)
+    guess_limit.forget(address)
+    response = RedirectResponse(target, 303)
+    response.set_cookie(
+        COOKIE_NAME,
+        make_session(settings),
+        max_age=SESSION_SECONDS,
+        httponly=True,
+        samesite="lax",
+        # Browsers do not keep a secure cookie on plain http, as on localhost.
+        secure=request.url.scheme == "https",
+    )
+    return response
 
 
 @app.post("/api/calls", status_code=201)
@@ -160,7 +216,7 @@ async def add_turn(
     The request body is the recording itself. position is the number of turns the
     page already has, so sending the same answer twice is safe.
     """
-    recording = await _read_recording(request)
+    recording = await _read_body(request, MAX_UPLOAD_BYTES)
     content_type = request.headers.get("content-type", "")
 
     def answer():
@@ -219,6 +275,25 @@ def get_audio(turn_id: RowId, data_dir: DataDir):
     return FileResponse(path, headers={"Cache-Control": "no-store"})
 
 
+# Last, so that it only answers what no route above does.
+@app.get("/{path:path}")
+def get_page(path: str):
+    """Serve the built React app. Unknown addresses get its first page."""
+    if path == "api" or path.startswith("api/"):
+        raise HTTPException(404, "Not found")
+    root = PAGES_DIR.resolve()
+    file = (root / path).resolve()
+    if not file.is_relative_to(root) or not file.is_file():
+        if path.startswith("assets/"):
+            raise HTTPException(404, "Not found")
+        file = root / "index.html"
+        if not file.is_file():
+            raise HTTPException(404, "The pages are not built. Use the Vite address instead.")
+    # The names of built files change with their content, so they can be kept.
+    headers = {"Cache-Control": "private, max-age=31536000, immutable"}
+    return FileResponse(file, headers=headers if path.startswith("assets/") else None)
+
+
 @app.exception_handler(CallNotFound)
 @app.exception_handler(StoryNotFound)
 @app.exception_handler(CallConflict)
@@ -244,11 +319,11 @@ def _to_base64(audio: bytes | None) -> str | None:
     return base64.b64encode(audio).decode("ascii") if audio else None
 
 
-async def _read_recording(request: Request) -> bytes:
+async def _read_body(request: Request, limit: int) -> bytes:
     """Read the body, stopping as soon as it is too large."""
-    recording = bytearray()
+    body = bytearray()
     async for chunk in request.stream():
-        recording += chunk
-        if len(recording) > MAX_UPLOAD_BYTES:
-            raise HTTPException(413, "The recording is too large")
-    return bytes(recording)
+        body += chunk
+        if len(body) > limit:
+            raise HTTPException(413, "This is too large")
+    return bytes(body)
