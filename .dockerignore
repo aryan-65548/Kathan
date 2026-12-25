@@ -1,0 +1,10 @@
+# Only these go into the image, so secrets and recordings never can.
+*
+!backend/requirements.txt
+!backend/app
+!frontend
+frontend/node_modules
+frontend/dist
+**/__pycache__
+**/.env*
+**/.DS_Store

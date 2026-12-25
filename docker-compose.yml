@@ -1,0 +1,71 @@
+# On this computer:  docker compose up --build
+# Online with HTTPS: docker compose --profile online up --build -d
+name: kathan
+
+x-kathan: &kathan
+  image: kathan
+  env_file:
+    - path: .env
+      # Use the values exactly as written, even with a $ in a passcode.
+      format: raw
+  environment:
+    REDIS_URL: redis://redis:6379/0
+    DATA_DIR: /app/data
+  volumes:
+    - data:/app/data
+  restart: unless-stopped
+
+services:
+  app:
+    <<: *kathan
+    build: .
+    ports:
+      # Only this computer can open it directly. Online visitors come through https.
+      - "127.0.0.1:8080:8000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+
+  worker:
+    <<: *kathan
+    command: ["python", "-m", "app.worker"]
+    depends_on:
+      app:
+        condition: service_healthy
+
+  redis:
+    image: redis:8-alpine
+    # Waiting jobs survive a restart. They hold call numbers, never words.
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+
+  # Gets and renews the HTTPS certificate by itself. DOMAIN must point to this server.
+  https:
+    profiles: [online]
+    image: caddy:2-alpine
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN:-localhost}", "--to", "app:8000"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+    depends_on:
+      app:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  data:
+  redis:
+  certificates:

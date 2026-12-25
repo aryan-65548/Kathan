@@ -124,15 +124,65 @@ These are the rules Kathan is designed around:
 
 ## Progress
 
-- [ ] One question and answer by voice
-- [ ] Full conversation with follow-up questions
-- [ ] Saved recordings and transcripts
-- [ ] Translation, summary and quote
-- [ ] Family story page and archive
-- [ ] Grandchild's question opens the next call
-- [ ] Docker Compose setup
+- [x] One question and answer by voice
+- [x] Full conversation with follow-up questions
+- [x] Saved recordings and transcripts
+- [x] Translation, summary and quote
+- [x] Family story page and archive
+- [x] Grandchild's question opens the next call
+- [x] Docker Compose setup
+- [ ] Live site
 - [ ] Phone calls (optional)
 
-## Running it locally
+Kathan speaks Hindi and writes the story in English. Other languages are not ready yet.
 
-Setup steps will be added with the first working version. You will need a [Sarvam AI](https://www.sarvam.ai) API key. Keep it in a `.env` file, and never commit that file.
+## Running it
+
+You need [Docker](https://www.docker.com) and a [Sarvam AI](https://www.sarvam.ai) API key.
+
+1. Copy `.env.example` to `.env`. Never commit `.env`.
+2. Fill in these values. The others can stay blank.
+
+   | Name | Value |
+   |---|---|
+   | `SARVAM_API_KEY` | Your Sarvam key |
+   | `APP_PASSCODE` | A family passcode with at least 8 characters |
+   | `SESSION_SECRET` | The output of `openssl rand -hex 32` |
+   | `TTS_SPEAKER` | A Bulbul v4 speaker, such as `roopa_hi_companion` |
+   | `SPEND_LIMIT` | The most Sarvam credits Kathan may use in total. The default is 100 |
+
+3. Start it, then open <http://localhost:8080> and enter the passcode.
+
+   ```sh
+   docker compose up --build
+   ```
+
+### Online, with HTTPS
+
+Browsers only allow the microphone on `localhost` or over HTTPS.
+
+1. Get a small Linux server with Docker, and open ports 80 and 443.
+2. Point a domain name at the server.
+3. Clone this repository there, create `.env` as above, and also set `DOMAIN`, for example `DOMAIN=kathan.example.com`.
+4. Start it. The HTTPS certificate is set up automatically.
+
+   ```sh
+   docker compose --profile online up --build -d
+   ```
+
+Stories and recordings are kept in the Docker volume `kathan_data`. `docker compose down` keeps them, but `docker compose down -v` deletes them.
+
+### For development
+
+This needs Python 3.12, Node.js, ffmpeg and Redis. Use one terminal for each of the last three commands.
+
+```sh
+cd backend && python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
+cd frontend && npm install
+
+cd backend && .venv/bin/uvicorn app.main:app --reload
+cd backend && .venv/bin/python -m app.worker
+cd frontend && npm run dev
+```
+
+Open <http://localhost:5173>. The tests use fake Sarvam replies and cost nothing: `cd backend && .venv/bin/python -m pytest`.
