@@ -136,12 +136,14 @@ kathan/
 
 | Table | Main columns |
 |---|---|
-| `elders` | `id`, `name`, `language_code`, `created_at` |
-| `calls` | `id`, `elder_id`, `status`, `topics`, `recipients`, `consented_at`, `started_at`, `ended_at` |
+| `elders` | `id`, `name`, `address_as`, `language_code`, `created_at` |
+| `calls` | `id`, `elder_id`, `family_name`, `status`, `topics`, `recipients`, `consented_at`, `started_at`, `ended_at` |
 | `turns` | `id`, `call_id`, `position`, `speaker`, `text`, `audio_path`, `created_at` |
 | `stories` | `id`, `call_id`, `title`, `summary`, `quote`, `original_text`, `translated_text`, `target_language`, `last_step` |
 | `family_questions` | `id`, `story_id`, `asked_by`, `text`, `translated_text`, `used_in_call_id` |
 | `api_usage` | `id`, `call_id`, `product`, `units`, `estimated_cost`, `created_at` |
+
+`address_as` is what Kathan calls the elder, such as दादी or नाना जी. The setup screen asks the family for it, so Kathan does not have to guess. `family_name` is who asked for the call, and the consent message says it.
 
 `turns` has a unique `call_id` and `position`, so sending the same turn twice cannot create a duplicate.
 
