@@ -10,7 +10,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 
-from app.audio import AudioError, prepare_for_transcription, save_original
+from app.audio import AudioError
 from app.config import Settings, load_settings
 from app.conversation import (
     CallConflict,
@@ -19,11 +19,10 @@ from app.conversation import (
     answer_turn,
     end_call,
     read_call,
-    take_turn,
 )
 from app.db import connect, create_tables
 from app.prompts.consent import build_consent_message
-from app.sarvam_client import SarvamClient, SarvamError, SpendLimitReached
+from app.sarvam_client import SarvamClient, SarvamError
 
 # Three minutes of browser audio is normally well under 10 MB.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -175,43 +174,6 @@ def get_audio(turn_id: RowId, data_dir: DataDir):
 def show_problem(request: Request, error: Exception):
     statuses = {CallNotFound: 404, CallConflict: 409, AudioError: 422}
     return JSONResponse({"detail": str(error)}, statuses.get(type(error), 502))
-
-
-# Temporary for Phase 1. Phase 2 replaces it with /api/calls/{id}/turns.
-@app.post("/api/turns")
-async def create_turn(
-    request: Request,
-    settings: Annotated[Settings, Depends(get_settings)],
-    client: Client,
-):
-    """Receive one recorded answer and return the next question.
-
-    The request body is the recording itself. The question's WAV audio is sent
-    back as base64, or as null if it could not be spoken.
-    """
-    recording = await _read_recording(request)
-    content_type = request.headers.get("content-type", "")
-    try:
-        # These steps block, so they run outside the event loop.
-        path = await run_in_threadpool(
-            save_original, recording, content_type, settings.data_dir / "audio"
-        )
-        pieces = await run_in_threadpool(prepare_for_transcription, path)
-        turn = await run_in_threadpool(take_turn, client, pieces)
-    except AudioError as error:
-        raise HTTPException(422, str(error)) from None
-    except SpendLimitReached as error:
-        raise HTTPException(503, str(error)) from None
-    except SarvamError as error:
-        raise HTTPException(502, str(error)) from None
-
-    return {
-        "recording_id": path.stem,
-        "transcript": turn.transcript,
-        "question": turn.question,
-        "question_audio": _to_base64(turn.question_audio),
-        "seconds": turn.seconds,
-    }
 
 
 def _to_base64(audio: bytes | None) -> str | None:

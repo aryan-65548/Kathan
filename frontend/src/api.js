@@ -1,6 +1,7 @@
 const TIMEOUT_MS = 30_000
-// Long enough for a three-minute answer, but never waits forever.
-const TURN_TIMEOUT_MS = 60_000
+// For steps where Kathan listens, thinks or speaks. Long enough for a
+// three-minute answer, but never waits forever.
+const KATHAN_TIMEOUT_MS = 90_000
 
 /** Throws an Error if the request fails. error.status is set if the backend answered. */
 async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
@@ -13,16 +14,13 @@ async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
   return response.json()
 }
 
-function postJson(path, body) {
+function postJson(path, body, options) {
   return request(path, {
+    ...options,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   })
-}
-
-export function getHealth() {
-  return request('/health')
 }
 
 /** details: elder_name, address_as, family_name, recipients and topics (a list). */
@@ -36,19 +34,32 @@ export function getCall(callId) {
 
 /** Returns the message and its audio as base64, or null audio if it could not be spoken. */
 export function getConsentMessage(callId) {
-  return request(`/calls/${callId}/consent`)
+  return request(`/calls/${callId}/consent`, { timeout: KATHAN_TIMEOUT_MS })
 }
 
+/** After Yes, the returned call has Kathan's first question. */
 export function saveConsent(callId, agreed) {
-  return postJson(`/calls/${callId}/consent`, { agreed })
+  return postJson(`/calls/${callId}/consent`, { agreed }, { timeout: KATHAN_TIMEOUT_MS })
 }
 
-/** The recording is a Blob from useRecorder. It is sent as it is. */
-export function sendTurn(recording) {
-  return request('/turns', {
+/**
+ * Sends a Blob from useRecorder as it is, and returns the call with Kathan's reply.
+ * position is the number of turns before this answer, so sending it again is safe.
+ */
+export function sendTurn(callId, position, recording) {
+  return request(`/calls/${callId}/turns?position=${position}`, {
     method: 'POST',
     headers: { 'Content-Type': recording.type || 'application/octet-stream' },
     body: recording,
-    timeout: TURN_TIMEOUT_MS,
+    timeout: KATHAN_TIMEOUT_MS,
   })
+}
+
+export function endCall(callId) {
+  return postJson(`/calls/${callId}/end`)
+}
+
+/** The address of one turn's recording. */
+export function audioUrl(turnId) {
+  return `/api/audio/${turnId}`
 }

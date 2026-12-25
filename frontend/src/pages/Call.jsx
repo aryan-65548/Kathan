@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams } from 'react-router'
-import { getCall, getConsentMessage, saveConsent } from '../api.js'
-import { useSpeaker } from '../hooks/useSpeaker.js'
-import Home from './Home.jsx'
+import { audioUrl, getCall, getConsentMessage, saveConsent } from '../api.js'
+import Conversation from '../components/Conversation.jsx'
+import { BigButton, Screen, SmallButton } from '../components/Screen.jsx'
+import { toAudioUrl, useSpeaker } from '../hooks/useSpeaker.js'
 
 const TRY_AGAIN = 'कुछ गड़बड़ हो गई। कृपया फिर से कोशिश करें।'
 
@@ -12,11 +13,27 @@ export default function Call() {
   const [call, setCall] = useState(null)
   const [problem, setProblem] = useState('')
   const [attempt, setAttempt] = useState(0)
+  const speaker = useSpeaker()
+  const lastSpokenRef = useRef(null)
+
+  // Show the new state of the call, and say Kathan's words if they are new.
+  function update(next) {
+    setCall(next)
+    const last = next.turns.at(-1)
+    if (last?.speaker !== 'kathan' || last.id === lastSpokenRef.current) return
+    lastSpokenRef.current = last.id
+    speaker.load(last.has_audio ? audioUrl(last.id) : null)
+  }
 
   useEffect(() => {
     let left = false
     getCall(callId)
-      .then((found) => !left && setCall(found))
+      .then((found) => {
+        if (left) return
+        // Do not repeat the last words of a call that is already over.
+        if (found.status === 'active') update(found)
+        else setCall(found)
+      })
       .catch((error) => {
         if (left) return
         const missing = error.status === 404 || error.status === 422
@@ -44,20 +61,22 @@ export default function Call() {
   }
   if (!call) return <Screen>एक क्षण…</Screen>
   if (call.status === 'created') {
-    return <ConsentStep call={call} onAnswered={setCall} onOutdated={reload} />
+    return <ConsentStep call={call} speaker={speaker} onAnswered={update} onOutdated={reload} />
   }
   if (call.status === 'declined') {
     return <Screen>कोई बात नहीं। कुछ भी रिकॉर्ड नहीं किया गया। धन्यवाद।</Screen>
   }
-  return <Home />
+  if (call.status === 'active') {
+    return <Conversation call={call} speaker={speaker} onChange={update} />
+  }
+  return <Screen>बातचीत पूरी हुई। आपका बहुत-बहुत धन्यवाद।</Screen>
 }
 
 /** The microphone is never used here. */
-function ConsentStep({ call, onAnswered, onOutdated }) {
+function ConsentStep({ call, speaker, onAnswered, onOutdated }) {
   const [message, setMessage] = useState('')
   const [waiting, setWaiting] = useState(false)
   const [problem, setProblem] = useState('')
-  const speaker = useSpeaker()
 
   async function attempt(work) {
     setProblem('')
@@ -80,12 +99,13 @@ function ConsentStep({ call, onAnswered, onOutdated }) {
     attempt(async () => {
       const consent = await getConsentMessage(call.id)
       setMessage(consent.message)
-      speaker.load(consent.audio)
+      speaker.load(toAudioUrl(consent.audio))
     })
   }
 
   function answer(agreed) {
-    speaker.stop()
+    // Yes is a tap, so Kathan may then speak the first question.
+    speaker.prepare()
     attempt(async () => onAnswered(await saveConsent(call.id, agreed)))
   }
 
@@ -103,14 +123,9 @@ function ConsentStep({ call, onAnswered, onOutdated }) {
             </BigButton>
           </div>
           {speaker.loaded && (
-            <button
-              type="button"
-              onClick={speaker.play}
-              disabled={speaker.speaking || waiting}
-              className="cursor-pointer rounded-full border-2 border-stone-900 px-8 py-4 text-2xl disabled:invisible"
-            >
+            <SmallButton onClick={speaker.play} disabled={speaker.speaking || waiting}>
               फिर से सुनें
-            </button>
+            </SmallButton>
           )}
         </>
       ) : (
@@ -125,30 +140,5 @@ function ConsentStep({ call, onAnswered, onOutdated }) {
         {problem}
       </p>
     </Screen>
-  )
-}
-
-function Screen({ children }) {
-  return (
-    <main
-      lang="hi"
-      className="flex min-h-screen flex-col items-center justify-center gap-10 bg-amber-50 p-6 text-center text-3xl font-semibold text-stone-900"
-    >
-      <h1 className="text-4xl font-bold">कथन</h1>
-      <div className="flex max-w-2xl flex-col items-center gap-10">{children}</div>
-    </main>
-  )
-}
-
-function BigButton({ onClick, disabled = false, color = 'bg-green-800', children }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
-      className={`${color} min-w-44 cursor-pointer touch-manipulation rounded-full px-10 py-7 text-4xl font-bold text-white shadow-lg disabled:cursor-default disabled:bg-stone-600`}
-    >
-      {children}
-    </button>
   )
 }

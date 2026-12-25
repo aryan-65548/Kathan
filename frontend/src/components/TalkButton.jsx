@@ -1,7 +1,7 @@
 const LOOKS = {
-  idle: { label: 'Talk', hint: 'Tap to start speaking', color: 'bg-green-800' },
-  starting: { label: 'Wait', hint: 'Turning on the microphone…', color: 'bg-stone-600' },
-  recording: { label: 'Done', hint: 'Tap when you have finished', color: 'bg-red-800' },
+  idle: { label: 'बोलिए', hint: 'बोलने के लिए दबाएँ', color: 'bg-green-800' },
+  starting: { label: 'रुकिए', hint: 'माइक चालू हो रहा है…', color: 'bg-stone-600' },
+  recording: { label: 'हो गया', hint: 'बात पूरी होने पर दबाएँ', color: 'bg-red-800' },
 }
 
 /** The one main action on the screen. status comes from useRecorder. */
@@ -23,7 +23,7 @@ export default function TalkButton({ status, secondsLeft, onStart, onFinish, dis
       <p className={`text-2xl text-stone-900 ${disabled ? 'invisible' : ''}`}>{hint}</p>
       {/* Always takes up space, so the button does not move while recording. */}
       <p className={`text-2xl font-semibold text-stone-900 ${recording ? '' : 'invisible'}`}>
-        Time left: {formatTime(secondsLeft)}
+        समय बचा है: {formatTime(secondsLeft)}
       </p>
     </div>
   )

@@ -2,6 +2,7 @@
 
 import io
 import threading
+import time
 import wave
 from concurrent.futures import ThreadPoolExecutor
 
@@ -54,13 +55,13 @@ class FakeSarvam:
         return b"RIFF " + text.encode()
 
 
-def make_recording(number=1):
+def make_recording(number=1, seconds=0.5):
     buffer = io.BytesIO()
     with wave.open(buffer, "wb") as file:
         file.setnchannels(1)
         file.setsampwidth(2)
         file.setframerate(16000)
-        file.writeframes(bytes([number, 0]) * 8000)
+        file.writeframes(bytes([number, 0]) * int(16000 * seconds))
     return buffer.getvalue()
 
 
@@ -201,6 +202,25 @@ def test_answers_and_replies_are_saved_and_remembered(client, sarvam, call_id):
     assert read(client, call_id) == call
 
 
+def test_long_answer_is_joined_without_silent_pieces(client, sarvam, call_id, monkeypatch):
+    # One piece at a time, so the fake hears them in order.
+    monkeypatch.setattr(conversation, "MAX_PARALLEL_PIECES", 1)
+    sarvam.heard = ["पहला", "", "तीसरा"]
+    call = send(client, call_id, 1, make_recording(seconds=60)).json()
+    assert sarvam.transcribed == 3
+    assert texts(call)[1] == "पहला तीसरा"
+
+
+def test_pieces_that_finish_late_stay_in_order():
+    class SlowFirst:
+        def transcribe(self, wav, language_code):
+            if wav == b"1":
+                time.sleep(0.05)
+            return wav.decode()
+
+    assert conversation._transcribe(SlowFirst(), [b"1", b"2", b"3"], "hi-IN") == "1 2 3"
+
+
 def test_original_audio_can_be_played_back(client, call_id):
     recording = make_recording(7)
     turns = send(client, call_id, 1, recording).json()["turns"]
@@ -271,6 +291,13 @@ def test_broken_recording_is_refused(client, call_id):
     assert send(client, call_id, 1, b"not audio").status_code == 422
     assert send(client, call_id, 1, b"").status_code == 422
     assert len(read(client, call_id)["turns"]) == 1
+
+
+def test_too_large_recording_is_refused(client, tmp_path, call_id, monkeypatch):
+    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 1000)
+    files = recordings(tmp_path)
+    assert send(client, call_id, 1, b"a" * 1001).status_code == 413
+    assert recordings(tmp_path) == files
 
 
 def test_prepared_questions_are_used_and_not_repeated(client, sarvam, call_id):
