@@ -134,7 +134,7 @@ Spoken by Bulbul. Generate it once for each call, then reuse the audio.
 
 **English meaning**
 ```text
-Hello {elder_name}. I am Kathan, an AI assistant, not a person. {family_name}
+Hello {address_as}. I am Kathan, an AI assistant, not a person. {family_name}
 asked me to hear your stories. If you agree, I will record our conversation.
 It will be processed by Sarvam AI and shared with {recipients}. You can stop at
 any time. Shall we begin?
@@ -142,11 +142,14 @@ any time. Shall we begin?
 
 **Hindi draft (ask a native speaker to check it)**
 ```text
-नमस्ते {elder_name} जी। मैं कथन हूँ, एक एआई सहायक, कोई इंसान नहीं।
-{family_name} चाहते हैं कि मैं आपकी कहानियाँ सुनूँ। अगर आप सहमत हों, तो मैं
+नमस्ते {address_as}। मैं कथन हूँ, एक एआई सहायक, कोई इंसान नहीं।
+{family_name} की इच्छा है कि मैं आपकी कहानियाँ सुनूँ। अगर आप सहमत हों, तो मैं
 हमारी बातचीत रिकॉर्ड करूँगी। इसे सर्वम एआई की मदद से तैयार किया जाएगा और
-{recipients} के साथ साझा किया जाएगा। आप कभी भी रुक सकते हैं। क्या हम शुरू करें?
+{recipients} के साथ साझा किया जाएगा। आप जब चाहें, हम रुक जाएँगे। क्या हम शुरू करें?
 ```
+
+`{address_as}` is what the family calls the elder, such as दादी. The code adds जी
+if it is missing.
 
 ## B2. Interviewer
 

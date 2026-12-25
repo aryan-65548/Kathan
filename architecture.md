@@ -155,6 +155,7 @@ kathan/
 | POST | `/api/login` | Check the passcode and set a session cookie |
 | POST | `/api/calls` | Create a call |
 | GET | `/api/calls/{id}` | Current state, also used to resume |
+| GET | `/api/calls/{id}/consent` | The spoken consent message |
 | POST | `/api/calls/{id}/consent` | Save Yes or No |
 | POST | `/api/calls/{id}/turns` | Send an answer, receive the next question |
 | POST | `/api/calls/{id}/end` | Stop and start building the story |
