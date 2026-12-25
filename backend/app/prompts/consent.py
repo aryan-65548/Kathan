@@ -11,11 +11,13 @@ CONSENT_MESSAGE = """\
 
 def build_consent_message(*, address_as: str, family_name: str, recipients: str) -> str:
     """Fill in the message as one line, ready to be spoken."""
-    address_as = address_as.strip()
-    # Families may type दादी or दादी जी. Say जी exactly once.
-    if not address_as.endswith("जी"):
-        address_as = f"{address_as} जी"
     message = CONSENT_MESSAGE.format(
-        address_as=address_as, family_name=family_name, recipients=recipients
+        address_as=add_ji(address_as), family_name=family_name, recipients=recipients
     )
     return " ".join(message.split())
+
+
+def add_ji(address_as: str) -> str:
+    """Families may type दादी or दादी जी. Return it with जी exactly once."""
+    address_as = address_as.strip()
+    return address_as if address_as.endswith("जी") else f"{address_as} जी"
