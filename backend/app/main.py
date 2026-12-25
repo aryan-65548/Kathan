@@ -14,6 +14,7 @@ from app.audio import AudioError, prepare_for_transcription, save_original
 from app.config import Settings, load_settings
 from app.conversation import take_turn
 from app.db import connect, create_tables
+from app.prompts.consent import build_consent_message
 from app.sarvam_client import SarvamClient, SarvamError, SpendLimitReached
 
 # Three minutes of browser audio is normally well under 10 MB.
@@ -92,6 +93,30 @@ def get_call(call_id: CallId, data_dir: DataDir):
         return _read_call(db, call_id)
 
 
+@app.get("/api/calls/{call_id}/consent")
+def get_consent_message(
+    call_id: CallId, data_dir: DataDir, client: Annotated[SarvamClient, Depends(get_client)]
+):
+    """Return the consent message as text and speech.
+
+    The WAV audio is base64, or null if it could not be spoken.
+    """
+    with connect(data_dir) as db:
+        call = _read_call(db, call_id)
+    if call["status"] != "created":
+        raise HTTPException(409, "This call has already been answered")
+    message = build_consent_message(
+        address_as=call["address_as"],
+        family_name=call["family_name"],
+        recipients=call["recipients"],
+    )
+    try:
+        audio = client.speak(message, call["language_code"])
+    except SarvamError:
+        audio = None
+    return {"message": message, "audio": _to_base64(audio)}
+
+
 @app.post("/api/calls/{call_id}/consent")
 def save_consent(call_id: CallId, consent: Consent, data_dir: DataDir):
     """Save the elder's Yes or No. The first answer is final for this call."""
@@ -152,14 +177,17 @@ async def create_turn(
     except SarvamError as error:
         raise HTTPException(502, str(error)) from None
 
-    audio = turn.question_audio
     return {
         "recording_id": path.stem,
         "transcript": turn.transcript,
         "question": turn.question,
-        "question_audio": base64.b64encode(audio).decode("ascii") if audio else None,
+        "question_audio": _to_base64(turn.question_audio),
         "seconds": turn.seconds,
     }
+
+
+def _to_base64(audio: bytes | None) -> str | None:
+    return base64.b64encode(audio).decode("ascii") if audio else None
 
 
 async def _read_recording(request: Request) -> bytes:
