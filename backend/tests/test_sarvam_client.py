@@ -12,6 +12,7 @@ from sarvamai import SarvamAI
 
 from app import sarvam_client
 from app.config import Settings
+from app.db import connect
 from app.sarvam_client import SarvamClient, SarvamError, SpendLimitReached
 
 MESSAGES = [
@@ -140,12 +141,12 @@ def test_unusable_question_fails_but_is_still_counted(make_client, reply):
 def test_speak_returns_decoded_audio(make_client):
     audio = make_wav(1)
     client, requests = make_client(speech_reply(audio))
-    assert client.speak("नमस्ते", pace=0.9) == audio
+    assert client.speak("नमस्ते", pace=1.2) == audio
     assert requests[0].url.path == "/text-to-speech"
     sent = json.loads(requests[0].content)
     assert sent["model"] == "bulbul:v4-flash"
     assert sent["speaker"] == "test_hi_voice"
-    assert sent["pace"] == 0.9
+    assert sent["pace"] == 1.2
     assert client.estimated_spend() == pytest.approx(6 * 0.002)
 
 
@@ -236,11 +237,31 @@ def test_parallel_calls_cannot_pass_the_spend_limit(make_client):
     assert len(blocked) == 5
 
 
-def test_usage_file_has_no_family_content(make_client, tmp_path):
+def test_usage_records_have_no_family_content(make_client, tmp_path):
     client, _ = make_client(chat_reply())
     client.next_question(MESSAGES)
-    record = json.loads((tmp_path / "api_usage.jsonl").read_text(encoding="utf-8"))
-    assert set(record) == {"product", "units", "estimated_cost", "created_at"}
+    with connect(tmp_path) as db:
+        records = [dict(row) for row in db.execute("SELECT * FROM api_usage")]
+    assert len(records) == 1
+    assert records[0]["product"] == "chat"
+    assert records[0]["units"] == 1020
+    assert "private family story" not in str(records)
+
+
+def test_spend_is_shared_between_clients_and_survives_a_restart(make_client):
+    first, _ = make_client(transcript_reply(), spend_limit=0.05)
+    first.transcribe(make_wav(6))
+    second, requests = make_client(transcript_reply(), spend_limit=0.05)
+    assert second.estimated_spend() == pytest.approx(0.049)
+    with pytest.raises(SpendLimitReached):
+        second.transcribe(make_wav(5))
+    assert requests == []
+
+
+def test_speech_is_slightly_slow_by_default(make_client):
+    client, requests = make_client(speech_reply(make_wav(1)))
+    client.speak("नमस्ते")
+    assert json.loads(requests[0].content)["pace"] == 0.9
 
 
 def test_missing_key_gives_a_clear_error(tmp_path):

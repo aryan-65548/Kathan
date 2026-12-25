@@ -9,16 +9,19 @@ import threading
 import time
 import uuid
 import wave
-from datetime import datetime, timezone
 
 import httpx
 from sarvamai import SarvamAI
 from sarvamai.core.api_error import ApiError
 
 from app.config import Settings
+from app.db import connect, create_tables
 
 STT_MODEL = "saaras:v4"
 TTS_MODEL = "bulbul:v4-flash"
+
+# Slightly slower than normal, which is easier for elders to follow.
+SPEECH_PACE = 0.9
 
 MAX_AUDIO_SECONDS = 30
 MAX_SPEECH_CHARACTERS = 2500
@@ -54,7 +57,7 @@ class SarvamClient:
             self._sdk = SarvamAI(api_subscription_key=settings.sarvam_api_key)
         self._use_cache = use_cache
         self._cache_dir = settings.data_dir / "cache"
-        self._usage_file = settings.data_dir / "api_usage.jsonl"
+        create_tables(settings.data_dir)
         self._lock = threading.Lock()
         self._reserved = 0.0
 
@@ -121,7 +124,7 @@ class SarvamClient:
         self._write_cache(key, text.encode("utf-8"))
         return text
 
-    def speak(self, text: str, language_code: str = "hi-IN", pace: float = 1.0) -> bytes:
+    def speak(self, text: str, language_code: str = "hi-IN", pace: float = SPEECH_PACE) -> bytes:
         """Turn text into WAV audio."""
         text = text.strip()
         if not 0 < len(text) <= MAX_SPEECH_CHARACTERS:
@@ -160,10 +163,8 @@ class SarvamClient:
 
     def estimated_spend(self) -> float:
         """Total estimated cost of every recorded call, in rupees."""
-        if not self._usage_file.is_file():
-            return 0.0
-        with self._usage_file.open(encoding="utf-8") as lines:
-            return sum(json.loads(line)["estimated_cost"] for line in lines)
+        with connect(self.settings.data_dir) as db:
+            return db.execute("SELECT total(estimated_cost) FROM api_usage").fetchone()[0]
 
     def _call(self, product, units, most_cost, send, measure=None):
         """Call Sarvam within the spending limit, retry, and record the cost."""
@@ -214,15 +215,11 @@ class SarvamClient:
                     self._record(product, units, cost)
 
     def _record(self, product, units, cost):
-        record = {
-            "product": product,
-            "units": units,
-            "estimated_cost": round(cost, 6),
-            "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        }
-        self._usage_file.parent.mkdir(parents=True, exist_ok=True)
-        with self._usage_file.open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record) + "\n")
+        with connect(self.settings.data_dir) as db:
+            db.execute(
+                "INSERT INTO api_usage (product, units, estimated_cost) VALUES (?, ?, ?)",
+                (product, units, round(cost, 6)),
+            )
 
     def _read_cache(self, key: str) -> bytes | None:
         path = self._cache_dir / key
