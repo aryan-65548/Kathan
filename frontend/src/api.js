@@ -69,6 +69,15 @@ export function getStory(storyId) {
   return request(`/stories/${storyId}`)
 }
 
+/** Saves a family question. The returned question has the call_id that it will open. */
+export function askQuestion(storyId, askedBy, text) {
+  return postJson(
+    `/stories/${storyId}/questions`,
+    { asked_by: askedBy, text },
+    { timeout: KATHAN_TIMEOUT_MS },
+  )
+}
+
 /** Deletes the story, the words and the recordings. This cannot be undone. */
 export function deleteStory(storyId) {
   // An answer may still be finishing, and deleting waits for it.

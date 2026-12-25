@@ -14,6 +14,7 @@ from redis.exceptions import RedisError
 
 from app.archive import (
     StoryNotFound,
+    ask_back,
     delete_story,
     end_abandoned_calls,
     list_stories,
@@ -79,6 +80,13 @@ class NewCall(BaseModel):
     topics: list[ShortText] = Field(default=[], max_length=10)
     # Other languages need their own consent message and prepared questions.
     language_code: Literal["hi-IN"] = "hi-IN"
+
+
+class NewQuestion(BaseModel):
+    asked_by: ShortText
+    text: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+    ]
 
 
 class Consent(BaseModel):
@@ -185,6 +193,12 @@ def get_stories(data_dir: DataDir, settings: AppSettings):
 @app.get("/api/stories/{story_id}")
 def get_story(story_id: RowId, data_dir: DataDir):
     return read_story(data_dir, story_id)
+
+
+@app.post("/api/stories/{story_id}/questions", status_code=201)
+def ask_question(story_id: RowId, question: NewQuestion, data_dir: DataDir, client: Client):
+    """Save a question from the family and the new call that it will open."""
+    return ask_back(client, data_dir, story_id, question.asked_by, question.text)
 
 
 @app.delete("/api/stories/{story_id}", status_code=204)

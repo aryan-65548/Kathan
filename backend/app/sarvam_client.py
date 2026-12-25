@@ -171,14 +171,20 @@ class SarvamClient:
             raise SarvamError(f"TRANSLATE_MODEL is not supported: {model}")
         return TRANSLATE_LIMITS[model]
 
-    def translate(self, text: str, source: str, target: str) -> str:
-        """Translate text between two languages, such as hi-IN and en-IN."""
+    def translate(self, text: str, source: str, target: str, formal: bool = False) -> str:
+        """Translate text between two languages, such as hi-IN and en-IN.
+
+        formal is for polite words, such as a question for an elder. Mayura also
+        accepts "auto" as the source, and then finds the language itself.
+        """
         text = text.strip()
         if not 0 < len(text) <= self.translate_limit:
             raise ValueError(f"Text must be 1 to {self.translate_limit} characters long")
         model = self.settings.translate_model
         # Mayura can sound like someone talking. Sarvam-Translate is always formal.
-        mode = "modern-colloquial" if model == "mayura:v1" else "formal"
+        mode = "modern-colloquial" if model == "mayura:v1" and not formal else "formal"
+        if source == "auto" and model != "mayura:v1":
+            source = "en-IN"
 
         key = _cache_key("translate", model, mode, source, target, text)
         cached = self._read_cache(key)

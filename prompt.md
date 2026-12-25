@@ -198,6 +198,14 @@ If there is a family question that has not been asked, ask it first and say who
 sent it. If less than one minute remains, thank them warmly and ask nothing.
 ```
 
+The code asks a family question itself, before this prompt is used, so the elder
+always hears the exact question and who sent it. `{family_question}` then says
+"already asked". The Hindi opening (ask a native speaker to check it):
+
+```text
+नमस्ते {address_as}। {asked_by} ने आपके लिए एक सवाल भेजा है। {question}
+```
+
 The conversation so far is sent as normal chat messages after this prompt.
 
 ## B3. Prepared questions

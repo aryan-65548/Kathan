@@ -34,6 +34,11 @@ GOODBYE = "आपकी कहानियाँ सुनकर बहुत �
 OPENING_CUE = "नमस्ते, मैं तैयार हूँ।"
 OPENING_QUESTION = "आपके बचपन का घर कैसा था?"
 
+# "Hello. ... has sent a question for you."
+FAMILY_QUESTION_OPENING = (
+    "नमस्ते {address_as}। {asked_by} ने आपके लिए एक सवाल भेजा है। {question}"
+)
+
 CALL_MINUTES = 10
 LANGUAGE_NAMES = {"hi-IN": "Hindi"}
 
@@ -215,8 +220,12 @@ def story_can_start(data_dir: Path, call_id: int) -> bool:
 def _read_call(db: sqlite3.Connection, call_id: int) -> dict:
     call = db.execute(
         "SELECT calls.*, elders.name AS elder_name, elders.address_as, elders.language_code,"
-        " stories.id AS story_id FROM calls JOIN elders ON elders.id = calls.elder_id"
-        " LEFT JOIN stories ON stories.call_id = calls.id WHERE calls.id = ?",
+        " stories.id AS story_id, family_questions.asked_by,"
+        " family_questions.translated_text AS family_question"
+        " FROM calls JOIN elders ON elders.id = calls.elder_id"
+        " LEFT JOIN stories ON stories.call_id = calls.id"
+        " LEFT JOIN family_questions ON family_questions.used_in_call_id = calls.id"
+        " WHERE calls.id = ?",
         (call_id,),
     ).fetchone()
     if call is None:
@@ -234,7 +243,16 @@ def _read_call(db: sqlite3.Connection, call_id: int) -> dict:
 
 
 def _open_conversation(client: SarvamClient, data_dir: Path, call: dict) -> None:
-    """Kathan asks the first question."""
+    """Kathan asks the first question. A question from the family always comes first."""
+    if call["family_question"]:
+        # Fixed words, so the elder hears exactly what was asked and who asked it.
+        opening = FAMILY_QUESTION_OPENING.format(
+            address_as=add_ji(call["address_as"]),
+            asked_by=call["asked_by"],
+            question=call["family_question"],
+        )
+        _say(client, data_dir, call, 0, opening)
+        return
     messages = [
         {"role": "system", "content": _prompt(call, CALL_MINUTES)},
         {"role": "user", "content": OPENING_CUE},
@@ -312,6 +330,11 @@ def _prompt(call: dict, minutes_left: int) -> str:
         minutes_left=minutes_left,
         topics=call["topics"],
         covered_topics=[topic for topic in call["topics"] if topic in said],
+        family_question=(
+            f"{call['family_question']} (from {call['asked_by']}, already asked)"
+            if call["family_question"]
+            else ""
+        ),
     )
 
 

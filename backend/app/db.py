@@ -63,6 +63,19 @@ CREATE TABLE IF NOT EXISTS stories (
     last_step TEXT
 ) STRICT;
 
+-- A question from the family opens one call. Deleting the story or that call
+-- deletes the question too.
+CREATE TABLE IF NOT EXISTS family_questions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    story_id INTEGER NOT NULL REFERENCES stories (id) ON DELETE CASCADE,
+    asked_by TEXT NOT NULL,
+    text TEXT NOT NULL,
+    translated_text TEXT NOT NULL,
+    used_in_call_id INTEGER NOT NULL UNIQUE REFERENCES calls (id) ON DELETE CASCADE
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS family_questions_by_story ON family_questions (story_id);
+
 -- Costs are kept when a call is deleted, because the credits are still spent.
 CREATE TABLE IF NOT EXISTS api_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

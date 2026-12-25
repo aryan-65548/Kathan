@@ -163,7 +163,7 @@ kathan/
 | GET | `/api/stories` | Archive |
 | GET | `/api/stories/{id}` | One story |
 | DELETE | `/api/stories/{id}` | Delete the story, turns and audio |
-| POST | `/api/stories/{id}/questions` | A family member asks back |
+| POST | `/api/stories/{id}/questions` | A family member asks back, which creates the call that asks it |
 | GET | `/api/audio/{turn_id}` | Play a recording |
 
 Everything except `health` and `login` needs the session cookie. A phone provider cannot enter a passcode, so optional phone requests must be checked with that provider's own signature or token.

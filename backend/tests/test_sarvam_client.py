@@ -218,6 +218,16 @@ def test_translate_checks_the_length_first(make_client, model, limit):
     assert len(requests) == 1
 
 
+@pytest.mark.parametrize(
+    ("model", "source"), [("mayura:v1", "auto"), ("sarvam-translate:v1", "en-IN")]
+)
+def test_translate_can_be_formal_and_find_the_language(make_client, model, source):
+    client, requests = make_client(translation_reply(), translate_model=model)
+    client.translate("What was it like?", "auto", "hi-IN", formal=True)
+    sent = json.loads(requests[0].content)
+    assert (sent["mode"], sent["source_language_code"]) == ("formal", source)
+
+
 def test_bad_translations_are_errors(make_client):
     client, _ = make_client(translation_reply(" "))
     with pytest.raises(SarvamError, match="empty"):

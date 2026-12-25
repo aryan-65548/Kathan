@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { audioUrl, deleteStory, endCall, getStory } from '../api.js'
+import AskBack from '../components/AskBack.jsx'
 import FamilyPage, { formatDate, STATUS_TEXT } from '../components/FamilyPage.jsx'
 
 const CHECK_EVERY_MS = 3000
@@ -54,12 +55,12 @@ export default function Story() {
         </div>
       )}
       {!problem && !story && <p>Loading…</p>}
-      {!problem && story && <StoryDetails key={story.id} story={story} onRetried={reload} />}
+      {!problem && story && <StoryDetails key={story.id} story={story} onChanged={reload} />}
     </FamilyPage>
   )
 }
 
-function StoryDetails({ story, onRetried }) {
+function StoryDetails({ story, onChanged }) {
   const ready = story.status === 'ready'
   return (
     <>
@@ -77,7 +78,7 @@ function StoryDetails({ story, onRetried }) {
           {STATUS_TEXT.processing} This page updates by itself.
         </p>
       )}
-      {story.status === 'failed' && <FailedStory story={story} onRetried={onRetried} />}
+      {story.status === 'failed' && <FailedStory story={story} onRetried={onChanged} />}
       {ready && story.summary && <p className="leading-relaxed">{story.summary}</p>}
       {ready && story.quote && (
         <blockquote className="border-l-4 border-green-800 pl-5">
@@ -97,6 +98,8 @@ function StoryDetails({ story, onRetried }) {
           <Answer key={answer.turn_id} answer={answer} language={story.language_code} />
         ))}
       </section>
+
+      <AskBack story={story} onAsked={onChanged} />
 
       <DeleteStory storyId={story.id} />
     </>
@@ -194,7 +197,9 @@ function DeleteStory({ storyId }) {
   }
   return (
     <div className="rounded-xl border-2 border-red-800 p-5">
-      <p>Delete this story, its words and all its recordings? This cannot be undone.</p>
+      <p>
+        Delete this story, its words, its recordings and its questions? This cannot be undone.
+      </p>
       <div className="mt-4 flex flex-wrap gap-4">
         <button
           type="button"
