@@ -8,6 +8,7 @@ from rq import Queue, Retry, SimpleWorker, get_current_job
 
 from app.config import load_settings
 from app.db import create_tables
+from app.sarvam_client import SarvamClient
 from app.story import build_story, mark_failed, unfinished_calls
 
 # Redis may be shared with other projects, so the name says whose queue it is.
@@ -35,9 +36,10 @@ def queue_story(redis_url: str, call_id: int) -> None:
 
 def run_story(call_id: int) -> None:
     """The job itself. An error makes RQ retry it later."""
-    data_dir = load_settings().data_dir
+    settings = load_settings()
+    data_dir = settings.data_dir
     try:
-        build_story(data_dir, call_id)
+        build_story(SarvamClient(settings), data_dir, call_id)
     except Exception:
         job = get_current_job()
         if job is None or not job.should_retry:

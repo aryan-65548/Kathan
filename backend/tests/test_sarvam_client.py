@@ -77,7 +77,7 @@ def waits(monkeypatch):
 def make_client(tmp_path, waits):
     """Build a client that gets these replies in order, repeating the last."""
 
-    def build(*replies, spend_limit=100.0, use_cache=True):
+    def build(*replies, spend_limit=100.0, use_cache=True, **settings_changes):
         requests = []
 
         def handle(request):
@@ -92,6 +92,7 @@ def make_client(tmp_path, waits):
             tts_speaker="test_hi_voice",
             data_dir=tmp_path,
             spend_limit=spend_limit,
+            **settings_changes,
         )
         sdk = SarvamAI(
             api_subscription_key="fake",
@@ -155,6 +156,55 @@ def test_speak_rejects_bad_text_without_calling(make_client, text):
     client, requests = make_client(speech_reply(b"audio"))
     with pytest.raises(ValueError):
         client.speak(text)
+    assert requests == []
+
+
+def translation_reply(text="In my village."):
+    body = {"request_id": "1", "translated_text": text, "source_language_code": "hi-IN"}
+    return httpx.Response(200, json=body)
+
+
+@pytest.mark.parametrize(
+    ("model", "mode"),
+    [("mayura:v1", "modern-colloquial"), ("sarvam-translate:v1", "formal")],
+)
+def test_translate_returns_text_and_records_cost(make_client, model, mode):
+    client, requests = make_client(translation_reply(" In my village. "), translate_model=model)
+    assert client.translate("मेरे गाँव में।", "hi-IN", "en-IN") == "In my village."
+    assert client.translate("मेरे गाँव में।", "hi-IN", "en-IN") == "In my village."
+    assert len(requests) == 1  # The repeat is free.
+    assert requests[0].url.path == "/translate"
+    sent = json.loads(requests[0].content)
+    assert sent == {
+        "input": "मेरे गाँव में।",
+        "source_language_code": "hi-IN",
+        "target_language_code": "en-IN",
+        "model": model,
+        "mode": mode,
+    }
+    assert client.estimated_spend() == pytest.approx(len("मेरे गाँव में।") * 0.002)
+
+
+@pytest.mark.parametrize(
+    ("model", "limit"), [("mayura:v1", 1000), ("sarvam-translate:v1", 2000)]
+)
+def test_translate_checks_the_length_first(make_client, model, limit):
+    client, requests = make_client(translation_reply(), translate_model=model)
+    for text in ("  ", "a" * (limit + 1)):
+        with pytest.raises(ValueError):
+            client.translate(text, "hi-IN", "en-IN")
+    assert requests == []
+    client.translate("a" * limit, "hi-IN", "en-IN")
+    assert len(requests) == 1
+
+
+def test_bad_translations_are_errors(make_client):
+    client, _ = make_client(translation_reply(" "))
+    with pytest.raises(SarvamError, match="empty"):
+        client.translate("नमस्ते", "hi-IN", "en-IN")
+    client, requests = make_client(translation_reply(), translate_model="unknown")
+    with pytest.raises(SarvamError, match="TRANSLATE_MODEL"):
+        client.translate("नमस्ते", "hi-IN", "en-IN")
     assert requests == []
 
 

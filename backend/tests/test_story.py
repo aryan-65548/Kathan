@@ -7,13 +7,36 @@ import pytest
 from app import story, worker
 from app.config import Settings
 from app.db import connect, create_tables
-from app.story import build_story, mark_failed, unfinished_calls
+from app.sarvam_client import SarvamError
+from app.story import build_story, mark_failed, split_text, unfinished_calls
 
 
 @pytest.fixture
 def data_dir(tmp_path):
     create_tables(tmp_path)
     return tmp_path
+
+
+class FakeSarvam:
+    """Translates by wrapping the text. Fails once `fail_after` calls are done."""
+
+    translate_limit = 40
+
+    def __init__(self):
+        self.translated = []
+        self.fail_after = None
+
+    def translate(self, text, source, target):
+        assert len(text) <= self.translate_limit
+        if self.fail_after is not None and len(self.translated) >= self.fail_after:
+            raise SarvamError("failed")
+        self.translated.append((text, source, target))
+        return f"<{text}>"
+
+
+@pytest.fixture
+def sarvam():
+    return FakeSarvam()
 
 
 def add_call(data_dir, status="processing", answers=("पहला जवाब", "", "दूसरा जवाब")):
@@ -53,7 +76,7 @@ def steps(monkeypatch):
     record = SimpleNamespace(ran=[], broken=set(), seen={})
 
     def make(name, column):
-        def step(call, so_far):
+        def step(client, call, so_far):
             record.ran.append(name)
             record.seen[name] = dict(so_far)
             if name in record.broken:
@@ -74,32 +97,92 @@ def steps(monkeypatch):
     return record
 
 
-def test_story_has_only_the_elders_words_in_order(data_dir):
+def test_story_has_only_the_elders_words_in_order(sarvam, data_dir):
     call_id = add_call(data_dir)
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     assert read_story(data_dir, call_id)["original_text"] == "पहला जवाब\nदूसरा जवाब"
     assert read_status(data_dir, call_id) == "ready"
 
 
-def test_call_without_answers_still_finishes(data_dir):
+def test_call_without_answers_still_finishes(sarvam, data_dir):
     call_id = add_call(data_dir, answers=())
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     assert read_story(data_dir, call_id)["original_text"] == ""
     assert read_status(data_dir, call_id) == "ready"
 
 
-def test_failure_keeps_finished_steps_and_continues_from_there(data_dir, steps):
+def test_each_answer_is_translated_on_its_own_line(sarvam, data_dir):
+    long_answer = "हम गाँव में रहते थे। वहाँ एक नदी थी। हम रोज़ नहाते थे।"
+    call_id = add_call(data_dir, answers=("पहला\nजवाब", long_answer, "", "आखिरी"))
+    build_story(sarvam, data_dir, call_id)
+    saved = read_story(data_dir, call_id)
+    assert saved["original_text"].splitlines() == ["पहला जवाब", long_answer, "आखिरी"]
+    assert saved["translated_text"].splitlines() == [
+        "<पहला जवाब>",
+        "<हम गाँव में रहते थे। वहाँ एक नदी थी।> <हम रोज़ नहाते थे।>",
+        "<आखिरी>",
+    ]
+    assert saved["target_language"] == "en-IN"
+    assert {(source, target) for _, source, target in sarvam.translated} == {("hi-IN", "en-IN")}
+
+
+def test_failed_translation_is_retried_without_losing_the_original(sarvam, data_dir):
+    call_id = add_call(data_dir)
+    sarvam.fail_after = 1
+    with pytest.raises(SarvamError):
+        build_story(sarvam, data_dir, call_id)
+    saved = read_story(data_dir, call_id)
+    assert saved["last_step"] == "assemble"
+    assert saved["original_text"] == "पहला जवाब\nदूसरा जवाब"
+    assert saved["translated_text"] is None
+    sarvam.fail_after = None
+    build_story(sarvam, data_dir, call_id)
+    assert read_story(data_dir, call_id)["translated_text"] == "<पहला जवाब>\n<दूसरा जवाब>"
+
+
+def test_nothing_is_translated_when_nothing_was_said(sarvam, data_dir):
+    call_id = add_call(data_dir, answers=("", ""))
+    build_story(sarvam, data_dir, call_id)
+    assert sarvam.translated == []
+    assert read_story(data_dir, call_id)["translated_text"] == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "pieces"),
+    [
+        ("", 10, []),
+        ("एक। दो? तीन!", 50, ["एक। दो? तीन!"]),
+        ("aaa. bbb. ccc.", 9, ["aaa. bbb.", "ccc."]),
+        ("aaa. bbb. ccc.", 8, ["aaa.", "bbb.", "ccc."]),
+        ("aa bb cc dd", 5, ["aa bb", "cc dd"]),
+        ("aaaaaaa", 3, ["aaa", "aaa", "a"]),
+        ("a. bbbbbb cc. d.", 6, ["a.", "bbbbbb", "cc. d."]),
+    ],
+)
+def test_split_text(text, limit, pieces):
+    assert split_text(text, limit) == pieces
+
+
+@pytest.mark.parametrize("limit", [1, 7, 40, 1000])
+def test_split_text_never_loses_words_or_passes_the_limit(limit):
+    text = "हम गाँव में रहते थे। वहाँ एक नदी थी! क्या आप जानते हैं? " * 30
+    pieces = split_text(text, limit)
+    assert all(0 < len(piece) <= limit for piece in pieces)
+    assert "".join("".join(pieces).split()) == "".join(text.split())
+
+
+def test_failure_keeps_finished_steps_and_continues_from_there(sarvam, data_dir, steps):
     call_id = add_call(data_dir)
     steps.broken = {"two"}
     with pytest.raises(RuntimeError):
-        build_story(data_dir, call_id)
+        build_story(sarvam, data_dir, call_id)
     saved = read_story(data_dir, call_id)
     assert saved["last_step"] == "one"
     assert saved["original_text"] == "one result"
     assert read_status(data_dir, call_id) == "processing"
 
     steps.broken = set()
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     # The finished step is not repeated, so it is not paid for again.
     assert steps.ran == ["one", "two", "two", "three"]
     assert steps.seen["three"]["translated_text"] == "two result"
@@ -109,47 +192,47 @@ def test_failure_keeps_finished_steps_and_continues_from_there(data_dir, steps):
     assert read_status(data_dir, call_id) == "ready"
 
 
-def test_building_twice_does_nothing_more(data_dir, steps):
+def test_building_twice_does_nothing_more(sarvam, data_dir, steps):
     call_id = add_call(data_dir)
-    build_story(data_dir, call_id)
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     assert steps.ran == ["one", "two", "three"]
 
 
 @pytest.mark.parametrize("status", ["created", "declined", "active", "ready", "failed"])
-def test_only_ended_calls_are_built(data_dir, steps, status):
+def test_only_ended_calls_are_built(sarvam, data_dir, steps, status):
     call_id = add_call(data_dir, status)
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     assert steps.ran == []
     assert read_story(data_dir, call_id) is None
     assert read_status(data_dir, call_id) == status
 
 
-def test_call_deleted_before_or_during_the_job(data_dir, monkeypatch):
-    build_story(data_dir, 999)
+def test_call_deleted_before_or_during_the_job(sarvam, data_dir, monkeypatch):
+    build_story(sarvam, data_dir, 999)
     call_id = add_call(data_dir)
 
-    def delete(call, so_far):
+    def delete(client, call, so_far):
         with connect(data_dir) as db:
             db.execute("DELETE FROM elders")
         return {"original_text": "must not come back"}
 
     monkeypatch.setattr(story, "STEPS", {"delete": delete, "never": None})
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     assert read_story(data_dir, call_id) is None
 
 
-def test_slower_of_two_workers_stops_without_overwriting(data_dir, steps, monkeypatch):
+def test_slower_of_two_workers_stops_without_overwriting(sarvam, data_dir, steps, monkeypatch):
     call_id = add_call(data_dir)
     first_step = story.STEPS["one"]
 
-    def slow(call, so_far):
+    def slow(client, call, so_far):
         monkeypatch.setitem(story.STEPS, "one", first_step)
-        build_story(data_dir, call_id)  # Another worker finishes everything meanwhile.
+        build_story(sarvam, data_dir, call_id)  # Another worker finishes everything meanwhile.
         return {"original_text": "late result"}
 
     monkeypatch.setitem(story.STEPS, "one", slow)
-    build_story(data_dir, call_id)
+    build_story(sarvam, data_dir, call_id)
     assert steps.ran == ["one", "two", "three"]
     assert read_story(data_dir, call_id)["original_text"] == "one result"
 

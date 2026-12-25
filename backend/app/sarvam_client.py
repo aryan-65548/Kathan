@@ -25,9 +25,11 @@ SPEECH_PACE = 0.9
 
 MAX_AUDIO_SECONDS = 30
 MAX_SPEECH_CHARACTERS = 2500
+# The most characters each translation model accepts in one request.
+TRANSLATE_LIMITS = {"mayura:v1": 1000, "sarvam-translate:v1": 2000}
 MAX_RETRIES = 2
 MAX_RETRY_WAIT = 5.0
-TIMEOUT_SECONDS = {"stt": 30, "chat": 20, "tts": 30}
+TIMEOUT_SECONDS = {"stt": 30, "chat": 20, "tts": 30, "translate": 30}
 
 # Pay-as-you-go prices in rupees before GST, checked 25 December 2026.
 # One credit is treated as one rupee. The chat price is introductory and is
@@ -35,6 +37,7 @@ TIMEOUT_SECONDS = {"stt": 30, "chat": 20, "tts": 30}
 # https://docs.sarvam.ai/api/getting-started/pricing
 STT_PER_SECOND = 0.49 / 60
 TTS_PER_CHARACTER = 2.00 / 1000
+TRANSLATE_PER_CHARACTER = 2.00 / 1000
 CHAT_PER_INPUT_TOKEN = 10 / 1_000_000
 CHAT_PER_OUTPUT_TOKEN = 25 / 1_000_000
 
@@ -160,6 +163,47 @@ class SarvamClient:
             raise SarvamError("Sarvam returned no audio")
         self._write_cache(key, audio)
         return audio
+
+    @property
+    def translate_limit(self) -> int:
+        """The most characters translate() accepts at once."""
+        model = self.settings.translate_model
+        if model not in TRANSLATE_LIMITS:
+            raise SarvamError(f"TRANSLATE_MODEL is not supported: {model}")
+        return TRANSLATE_LIMITS[model]
+
+    def translate(self, text: str, source: str, target: str) -> str:
+        """Translate text between two languages, such as hi-IN and en-IN."""
+        text = text.strip()
+        if not 0 < len(text) <= self.translate_limit:
+            raise ValueError(f"Text must be 1 to {self.translate_limit} characters long")
+        model = self.settings.translate_model
+        # Mayura can sound like someone talking. Sarvam-Translate is always formal.
+        mode = "modern-colloquial" if model == "mayura:v1" else "formal"
+
+        key = _cache_key("translate", model, mode, source, target, text)
+        cached = self._read_cache(key)
+        if cached is not None:
+            return cached.decode("utf-8")
+
+        response = self._call(
+            "translate",
+            len(text),
+            len(text) * TRANSLATE_PER_CHARACTER,
+            lambda sdk, options: sdk.text.translate(
+                input=text,
+                source_language_code=source,
+                target_language_code=target,
+                model=model,
+                mode=mode,
+                request_options=options,
+            ),
+        )
+        translated = response.translated_text.strip()
+        if not translated:
+            raise SarvamError("Sarvam returned an empty translation")
+        self._write_cache(key, translated.encode("utf-8"))
+        return translated
 
     def estimated_spend(self) -> float:
         """Total estimated cost of every recorded call, in rupees."""
