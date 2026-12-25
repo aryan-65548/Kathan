@@ -57,11 +57,19 @@ export function useSpeaker() {
     play()
   }
 
+  // A short sound while Kathan thinks. It does not replace the loaded speech.
+  function playClip(url) {
+    const audio = audioRef.current
+    if (!audio) return
+    audio.src = url
+    audio.play().catch(() => {})
+  }
+
   function stop() {
     audioRef.current?.pause()
   }
 
-  return { speaking, loaded, play, prepare, load, stop }
+  return { speaking, loaded, play, prepare, load, playClip, stop }
 }
 
 /** Turn base64 WAV audio into an address for load(). null stays null. */

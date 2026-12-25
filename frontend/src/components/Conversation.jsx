@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { endCall, getCall, sendTurn } from '../api.js'
 import { useRecorder } from '../hooks/useRecorder.js'
 import { BigButton, Screen, SmallButton } from './Screen.jsx'
@@ -12,6 +12,11 @@ const MICROPHONE_PROBLEMS = {
 }
 const NOT_SENT = 'आपकी बात भेजी नहीं जा सकी। वह यहीं सुरक्षित है, कृपया फिर से भेजें।'
 const NOT_CLEAR = 'रिकॉर्डिंग ठीक से नहीं हुई। कृपया फिर से बोलिए।'
+
+// Kathan's voice saying "हम्म, जी।", so a long pause does not feel like silence.
+// Made once with speak(). Make it again if TTS_SPEAKER changes.
+const HMM_CLIP = '/hmm.wav'
+const HMM_AFTER_MS = 2000
 
 const STATES = {
   ready: 'अब आपकी बारी है',
@@ -64,6 +69,17 @@ export default function Conversation({ call, speaker, onChange }) {
       // The answer is still here, so it can be sent again.
     }
   }
+
+  const speakerRef = useRef(speaker)
+  useEffect(() => {
+    speakerRef.current = speaker
+  })
+
+  useEffect(() => {
+    if (!thinking || stopped) return undefined
+    const timer = setTimeout(() => speakerRef.current.playClip(HMM_CLIP), HMM_AFTER_MS)
+    return () => clearTimeout(timer)
+  }, [thinking, stopped])
 
   const recorder = useRecorder({
     onRecording: (recording) => send({ recording, position: call.turns.length }),

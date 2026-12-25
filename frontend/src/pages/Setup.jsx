@@ -117,7 +117,7 @@ function Field({ name, label, example, hint, optional = false }) {
         maxLength={optional ? undefined : 100}
         autoComplete="off"
         aria-describedby={hint ? hintId : undefined}
-        className="rounded-xl border-2 border-stone-500 bg-white px-4 py-3 text-xl placeholder:text-stone-400"
+        className="rounded-xl border-2 border-stone-500 bg-white px-4 py-3 text-xl placeholder:text-stone-500"
       />
       {hint && (
         <p id={hintId} className="text-lg text-stone-700">
