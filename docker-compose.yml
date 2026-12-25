@@ -18,7 +18,9 @@ x-kathan: &kathan
 services:
   app:
     <<: *kathan
-    build: .
+    build:
+      context: .
+      target: app
     ports:
       # Only this computer can open it directly. Online visitors come through https.
       - "127.0.0.1:8080:8000"

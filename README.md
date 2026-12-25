@@ -157,9 +157,16 @@ You need [Docker](https://www.docker.com) and a [Sarvam AI](https://www.sarvam.a
    docker compose up --build
    ```
 
-### Online, with HTTPS
+### Online, on Render
 
-Browsers only allow the microphone on `localhost` or over HTTPS.
+Browsers only allow the microphone on `localhost` or over HTTPS, which Render provides.
+
+1. In [Render](https://render.com), choose **New > Blueprint** and pick this repository. It reads `render.yaml`.
+2. Enter `SARVAM_API_KEY` and `APP_PASSCODE` when asked. The session secret is made for you.
+
+This needs a paid service with a disk, because the free plan does not keep files. Only one service can use a disk, so the app, the worker and Redis run in one container. Render keeps daily disk snapshots for 7 days, so a deleted story can stay in a snapshot for that long.
+
+### Online, on your own server
 
 1. Get a small Linux server with Docker, and open ports 80 and 443.
 2. Point a domain name at the server.

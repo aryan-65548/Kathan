@@ -108,9 +108,11 @@ kathan/
 ├── prompt.md
 ├── docker-compose.yml
 ├── Dockerfile
+├── render.yaml                 # one-container setup for Render
 ├── .env.example
 ├── backend/
 │   ├── requirements.txt
+│   ├── start-all.sh            # app, worker and Redis together
 │   ├── app/
 │   │   ├── main.py             # routes and startup
 │   │   ├── config.py           # settings from .env
@@ -246,6 +248,13 @@ The app limits one answer to three minutes and shows the time remaining.
 | `DATA_DIR` | Database and audio location |
 | `SPEND_LIMIT` | Stops Sarvam calls at this estimated cost |
 | `DOMAIN` | The site's address, for HTTPS online |
+
+## Where it runs
+
+| Place | How |
+|---|---|
+| Own computer or server | Docker Compose: app, worker, Redis and, online, Caddy for HTTPS |
+| Render | One container with the app, worker and Redis (`start-all.sh`), because only one service can use a disk |
 
 ## Main decisions
 

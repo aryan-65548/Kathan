@@ -1,0 +1,24 @@
+# Render Blueprint: one paid service with a disk. The free plan would lose the stories.
+services:
+  - type: web
+    name: kathan
+    runtime: docker
+    plan: 0.5c-512mb
+    region: singapore
+    healthCheckPath: /api/health
+    disk:
+      name: kathan-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      # Render asks for these two. They are never in this file.
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: APP_PASSCODE
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: TTS_SPEAKER
+        value: roopa_hi_companion
+      - key: SPEND_LIMIT
+        value: "100"

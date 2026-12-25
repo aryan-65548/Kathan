@@ -2,6 +2,7 @@
 *
 !backend/requirements.txt
 !backend/app
+!backend/start-all.sh
 !frontend
 frontend/node_modules
 frontend/dist

@@ -6,7 +6,7 @@ RUN npm ci
 COPY frontend/ ./
 RUN npm run build
 
-FROM python:3.12-slim
+FROM python:3.12-slim AS app
 # ffmpeg converts the recordings.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
@@ -24,3 +24,12 @@ EXPOSE 8000
 # One process only: it keeps the locks that stop an answer from being saved twice.
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", \
      "--proxy-headers", "--forwarded-allow-ips", "*"]
+
+# The last stage is the default, and Render uses it: everything in one container.
+FROM app AS all-in-one
+USER root
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends redis-server \
+    && rm -rf /var/lib/apt/lists/*
+COPY backend/start-all.sh /usr/local/bin/start-all
+CMD ["start-all"]
