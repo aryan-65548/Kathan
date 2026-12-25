@@ -25,6 +25,9 @@ class FakeSarvam:
         self.spoken = []
         self.error = None
 
+    def next_question(self, messages):
+        return "पहला सवाल?"
+
     def speak(self, text, language_code):
         self.spoken.append((text, language_code))
         if self.error:
@@ -134,6 +137,7 @@ def test_consent_message_is_still_shown_when_it_cannot_be_spoken(client, sarvam,
 @pytest.mark.parametrize("agreed", [True, False])
 def test_answered_call_does_not_pay_for_speech(client, sarvam, call, agreed):
     answer(client, call, agreed)
+    sarvam.spoken.clear()
     assert client.get(f"/api/calls/{call['id']}/consent").status_code == 409
     assert sarvam.spoken == []
 
