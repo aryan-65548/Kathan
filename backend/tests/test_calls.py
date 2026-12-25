@@ -1,5 +1,6 @@
 """Tests for creating a call and saving consent, with made-up people."""
 
+import base64
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -7,6 +8,8 @@ from fastapi.testclient import TestClient
 
 from app import main
 from app.config import Settings
+from app.prompts.consent import build_consent_message
+from app.sarvam_client import SarvamError, SpendLimitReached
 
 NEW_CALL = {
     "elder_name": " नमूना ",
@@ -17,9 +20,27 @@ NEW_CALL = {
 }
 
 
+class FakeSarvam:
+    def __init__(self):
+        self.spoken = []
+        self.error = None
+
+    def speak(self, text, language_code):
+        self.spoken.append((text, language_code))
+        if self.error:
+            raise self.error
+        return b"speech"
+
+
 @pytest.fixture
-def client(tmp_path):
+def sarvam():
+    return FakeSarvam()
+
+
+@pytest.fixture
+def client(tmp_path, sarvam):
     main.app.dependency_overrides[main.get_settings] = lambda: Settings(data_dir=tmp_path)
+    main.app.dependency_overrides[main.get_client] = lambda: sarvam
     yield TestClient(main.app)
     main.app.dependency_overrides.clear()
 
@@ -72,6 +93,51 @@ def test_bad_details_are_refused(client, change):
     assert client.post("/api/calls", json={**NEW_CALL, **change}).status_code == 422
 
 
+@pytest.mark.parametrize("address_as", ["दादी", "दादी जी", " दादी "])
+def test_consent_message_says_ji_once(address_as):
+    message = build_consent_message(address_as=address_as, family_name="क", recipients="ख")
+    assert message.startswith("नमस्ते दादी जी। ")
+
+
+def test_consent_message_tells_the_elder_what_they_agree_to():
+    message = build_consent_message(address_as="दादी", family_name="रोहन", recipients="परिवार")
+    assert "एक एआई सहायक, कोई इंसान नहीं" in message
+    assert "रोहन की इच्छा है" in message
+    assert "रिकॉर्ड करूँगी" in message
+    assert "सर्वम एआई" in message
+    assert "परिवार के साथ साझा" in message
+    assert "आप जब चाहें, हम रुक जाएँगे" in message
+    assert "\n" not in message
+
+
+def test_consent_message_is_spoken_without_starting_the_call(client, sarvam, call):
+    response = client.get(f"/api/calls/{call['id']}/consent")
+    assert response.status_code == 200
+    message = response.json()["message"]
+    assert message == build_consent_message(
+        address_as="दादी", family_name="Sample", recipients="Family"
+    )
+    assert base64.b64decode(response.json()["audio"]) == b"speech"
+    assert sarvam.spoken == [(message, "hi-IN")]
+    assert read(client, call)["status"] == "created"
+
+
+@pytest.mark.parametrize("error", [SarvamError("failed"), SpendLimitReached("limit")])
+def test_consent_message_is_still_shown_when_it_cannot_be_spoken(client, sarvam, call, error):
+    sarvam.error = error
+    response = client.get(f"/api/calls/{call['id']}/consent")
+    assert response.status_code == 200
+    assert response.json()["message"]
+    assert response.json()["audio"] is None
+
+
+@pytest.mark.parametrize("agreed", [True, False])
+def test_answered_call_does_not_pay_for_speech(client, sarvam, call, agreed):
+    answer(client, call, agreed)
+    assert client.get(f"/api/calls/{call['id']}/consent").status_code == 409
+    assert sarvam.spoken == []
+
+
 def test_yes_starts_the_call(client, call):
     response = answer(client, call, True)
     assert response.status_code == 200
@@ -120,5 +186,6 @@ def test_answer_changes_only_its_own_call(client, call):
 @pytest.mark.parametrize(("call_id", "status"), [("999", 404), ("0", 422), ("abc", 422)])
 def test_unknown_calls(client, call_id, status):
     assert client.get(f"/api/calls/{call_id}").status_code == status
+    assert client.get(f"/api/calls/{call_id}/consent").status_code == status
     response = client.post(f"/api/calls/{call_id}/consent", json={"agreed": True})
     assert response.status_code == status
