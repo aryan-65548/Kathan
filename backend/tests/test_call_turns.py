@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app import conversation, main
 from app.config import Settings
@@ -412,6 +413,78 @@ def test_stop_does_not_wait_and_silences_kathan(client, sarvam, call_id, step, a
     # No later step is paid for. The first question already used one of each.
     assert len(sarvam.asked) == asked
     assert len(sarvam.spoken) == spoken
+
+
+# Starting the story
+
+
+def test_story_is_queued_only_when_the_call_ends(client, queued, call_id):
+    send(client, call_id, 1)
+    assert queued == []
+    end(client, call_id)
+    assert queued == [call_id]
+
+
+def test_time_limit_queues_the_story(client, queued, tmp_path, call_id):
+    set_minutes_used(tmp_path, 10)
+    send(client, call_id, 1)
+    assert queued == [call_id]
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_story_waits_for_the_last_answer(client, sarvam, queued, call_id, fails):
+    working, release = threading.Event(), threading.Event()
+
+    def pause():
+        working.set()
+        assert release.wait(5)
+
+    sarvam.while_listening = pause
+    sarvam.errors = {"transcribe": FAILED} if fails else {}
+    with ThreadPoolExecutor(1) as pool:
+        answer = pool.submit(send, client, call_id, 1)
+        assert working.wait(5)
+        end(client, call_id)
+        # Starting now would leave this answer out of the story.
+        assert queued == []
+        release.set()
+        answer.result(5)
+    assert queued == [call_id]
+
+
+def test_story_is_queued_if_stopped_during_the_first_question(client, sarvam, queued):
+    call_id = new_call(client)
+    sarvam.while_thinking = lambda: end(client, call_id)
+    consent(client, call_id)
+    assert queued == [call_id]
+
+
+def test_declined_call_has_no_story(client, queued):
+    call_id = new_call(client)
+    consent(client, call_id, False)
+    end(client, call_id)
+    assert queued == []
+
+
+def test_stop_works_when_redis_is_down(client, monkeypatch, call_id):
+    def fail(redis_url, call_id):
+        raise RedisConnectionError
+
+    monkeypatch.setattr(main, "queue_story", fail)
+    response = end(client, call_id)
+    assert response.status_code == 200
+    assert response.json()["status"] == "processing"
+
+
+def test_failed_story_can_be_tried_again(client, queued, tmp_path, call_id):
+    ended_at = end(client, call_id).json()["ended_at"]
+    with connect(tmp_path) as db:
+        db.execute("UPDATE calls SET status = 'failed', ended_at = '2026-12-26T09:30:00Z'")
+    call = end(client, call_id).json()
+    assert ended_at
+    assert call["status"] == "processing"
+    assert call["ended_at"] == "2026-12-26T09:30:00Z"
+    assert queued == [call_id, call_id]
 
 
 def test_unknown_call(client):

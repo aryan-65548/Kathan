@@ -135,18 +135,37 @@ def answer_turn(
 
 
 def end_call(data_dir: Path, call_id: int) -> dict:
-    """End an active call at once. Ending it again changes nothing."""
+    """End an active call at once.
+
+    Ending a finished call changes nothing. If its story failed, this is how the
+    family tries again.
+    """
     with connect(data_dir) as db:
         db.execute(
             "UPDATE calls SET status = 'processing',"
-            " ended_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
-            " WHERE id = ? AND status = 'active'",
+            " ended_at = coalesce(ended_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+            " WHERE id = ? AND status IN ('active', 'failed')",
             (call_id,),
         )
         call = _read_call(db, call_id)
     if call["status"] in ("created", "declined"):
         raise CallConflict("This call has not started")
     return call
+
+
+def story_can_start(data_dir: Path, call_id: int) -> bool:
+    """True if the call has ended and no answer is still being saved.
+
+    After Stop, the last answer may still be on its way. Whoever saves it checks
+    this again afterwards, so the story never starts without it.
+    """
+    with connect(data_dir) as db:
+        call = db.execute("SELECT status FROM calls WHERE id = ?", (call_id,)).fetchone()
+    return (
+        call is not None
+        and call["status"] == "processing"
+        and not _turn_lock(call_id).locked()
+    )
 
 
 def _read_call(db: sqlite3.Connection, call_id: int) -> dict:

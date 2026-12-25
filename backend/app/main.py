@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
@@ -9,6 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
+from redis.exceptions import RedisError
 
 from app.audio import AudioError
 from app.config import Settings, load_settings
@@ -19,13 +21,17 @@ from app.conversation import (
     answer_turn,
     end_call,
     read_call,
+    story_can_start,
 )
 from app.db import connect, create_tables
 from app.prompts.consent import build_consent_message
 from app.sarvam_client import SarvamClient, SarvamError
+from app.worker import queue_story
 
 # Three minutes of browser audio is normally well under 10 MB.
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="Kathan")
 
@@ -48,6 +54,7 @@ def get_data_dir(settings: Annotated[Settings, Depends(get_settings)]) -> Path:
     return settings.data_dir
 
 
+AppSettings = Annotated[Settings, Depends(get_settings)]
 DataDir = Annotated[Path, Depends(get_data_dir)]
 Client = Annotated[SarvamClient, Depends(get_client)]
 RowId = Annotated[int, fastapi.Path(ge=1, le=2**63 - 1)]
@@ -123,9 +130,15 @@ def get_consent_message(call_id: RowId, data_dir: DataDir, client: Client):
 
 
 @app.post("/api/calls/{call_id}/consent")
-def save_consent(call_id: RowId, consent: Consent, data_dir: DataDir, client: Client):
+def save_consent(
+    call_id: RowId, consent: Consent, data_dir: DataDir, client: Client, settings: AppSettings
+):
     """Save the elder's Yes or No. After Yes, Kathan asks the first question."""
-    return answer_consent(client, data_dir, call_id, consent.agreed)
+    try:
+        return answer_consent(client, data_dir, call_id, consent.agreed)
+    finally:
+        # The call may have been stopped while Kathan prepared the question.
+        _start_story(settings, call_id)
 
 
 @app.post("/api/calls/{call_id}/turns")
@@ -135,6 +148,7 @@ async def add_turn(
     request: Request,
     data_dir: DataDir,
     client: Client,
+    settings: AppSettings,
 ):
     """Receive one recorded answer and return the call with Kathan's reply.
 
@@ -143,16 +157,24 @@ async def add_turn(
     """
     recording = await _read_recording(request)
     content_type = request.headers.get("content-type", "")
+
+    def answer():
+        try:
+            return answer_turn(client, data_dir, call_id, position, recording, content_type)
+        finally:
+            # The time limit, or Stop during this answer, may have ended the call.
+            _start_story(settings, call_id)
+
     # This blocks, so it runs outside the event loop.
-    return await run_in_threadpool(
-        answer_turn, client, data_dir, call_id, position, recording, content_type
-    )
+    return await run_in_threadpool(answer)
 
 
 @app.post("/api/calls/{call_id}/end")
-def stop_call(call_id: RowId, data_dir: DataDir):
-    """Stop the call at once. This never waits for Sarvam."""
-    return end_call(data_dir, call_id)
+def stop_call(call_id: RowId, data_dir: DataDir, settings: AppSettings):
+    """Stop the call at once and start building the story. Never waits for Sarvam."""
+    call = end_call(data_dir, call_id)
+    _start_story(settings, call_id)
+    return call
 
 
 @app.get("/api/audio/{turn_id}")
@@ -174,6 +196,17 @@ def get_audio(turn_id: RowId, data_dir: DataDir):
 def show_problem(request: Request, error: Exception):
     statuses = {CallNotFound: 404, CallConflict: 409, AudioError: 422}
     return JSONResponse({"detail": str(error)}, statuses.get(type(error), 502))
+
+
+def _start_story(settings: Settings, call_id: int) -> None:
+    """Queue the story if the call is over and complete."""
+    if not story_can_start(settings.data_dir, call_id):
+        return
+    try:
+        queue_story(settings.redis_url, call_id)
+    except RedisError:
+        # Nothing is lost. The worker picks the call up when it next starts.
+        logger.warning("Redis is not reachable, so the story of call %s must wait", call_id)
 
 
 def _to_base64(audio: bytes | None) -> str | None:

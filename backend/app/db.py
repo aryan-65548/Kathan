@@ -49,6 +49,19 @@ CREATE TABLE IF NOT EXISTS turns (
     UNIQUE (call_id, position)
 ) STRICT;
 
+-- One story for each call. last_step is the last finished step of the job.
+CREATE TABLE IF NOT EXISTS stories (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    call_id INTEGER NOT NULL UNIQUE REFERENCES calls (id) ON DELETE CASCADE,
+    title TEXT,
+    summary TEXT,
+    quote TEXT,
+    original_text TEXT,
+    translated_text TEXT,
+    target_language TEXT,
+    last_step TEXT
+) STRICT;
+
 -- Costs are kept when a call is deleted, because the credits are still spent.
 CREATE TABLE IF NOT EXISTS api_usage (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
