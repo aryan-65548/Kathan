@@ -12,6 +12,13 @@ from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field, StrictBool, StringConstraints
 from redis.exceptions import RedisError
 
+from app.archive import (
+    StoryNotFound,
+    delete_story,
+    end_abandoned_calls,
+    list_stories,
+    read_story,
+)
 from app.audio import AudioError
 from app.config import Settings, load_settings
 from app.conversation import (
@@ -21,10 +28,10 @@ from app.conversation import (
     answer_turn,
     end_call,
     read_call,
+    speak_consent,
     story_can_start,
 )
 from app.db import connect, create_tables
-from app.prompts.consent import build_consent_message
 from app.sarvam_client import SarvamClient, SarvamError
 from app.worker import queue_story
 
@@ -44,7 +51,8 @@ def get_settings() -> Settings:
 # One shared client, so every request counts towards the same spending limit.
 @lru_cache
 def get_client(settings: Annotated[Settings, Depends(get_settings)]) -> SarvamClient:
-    return SarvamClient(settings)
+    # The cache would keep a family's words after their story is deleted.
+    return SarvamClient(settings, use_cache=False)
 
 
 # The tables are created the first time the database is needed.
@@ -114,18 +122,7 @@ def get_consent_message(call_id: RowId, data_dir: DataDir, client: Client):
 
     The WAV audio is base64, or null if it could not be spoken.
     """
-    call = read_call(data_dir, call_id)
-    if call["status"] != "created":
-        raise HTTPException(409, "This call has already been answered")
-    message = build_consent_message(
-        address_as=call["address_as"],
-        family_name=call["family_name"],
-        recipients=call["recipients"],
-    )
-    try:
-        audio = client.speak(message, call["language_code"])
-    except SarvamError:
-        audio = None
+    message, audio = speak_consent(client, data_dir, call_id)
     return {"message": message, "audio": _to_base64(audio)}
 
 
@@ -177,6 +174,25 @@ def stop_call(call_id: RowId, data_dir: DataDir, settings: AppSettings):
     return call
 
 
+@app.get("/api/stories")
+def get_stories(data_dir: DataDir, settings: AppSettings):
+    """Return the archive, newest first."""
+    for call_id in end_abandoned_calls(data_dir):
+        _start_story(settings, call_id)
+    return list_stories(data_dir)
+
+
+@app.get("/api/stories/{story_id}")
+def get_story(story_id: RowId, data_dir: DataDir):
+    return read_story(data_dir, story_id)
+
+
+@app.delete("/api/stories/{story_id}", status_code=204)
+def remove_story(story_id: RowId, data_dir: DataDir):
+    """Delete the story, the words and the recordings. This cannot be undone."""
+    delete_story(data_dir, story_id)
+
+
 @app.get("/api/audio/{turn_id}")
 def get_audio(turn_id: RowId, data_dir: DataDir):
     """Play the recording of one turn."""
@@ -190,11 +206,12 @@ def get_audio(turn_id: RowId, data_dir: DataDir):
 
 
 @app.exception_handler(CallNotFound)
+@app.exception_handler(StoryNotFound)
 @app.exception_handler(CallConflict)
 @app.exception_handler(AudioError)
 @app.exception_handler(SarvamError)
 def show_problem(request: Request, error: Exception):
-    statuses = {CallNotFound: 404, CallConflict: 409, AudioError: 422}
+    statuses = {CallNotFound: 404, StoryNotFound: 404, CallConflict: 409, AudioError: 422}
     return JSONResponse({"detail": str(error)}, statuses.get(type(error), 502))
 
 

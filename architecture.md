@@ -120,6 +120,7 @@ kathan/
 │   │   ├── sarvam_client.py    # the only file that calls Sarvam
 │   │   ├── conversation.py     # call states and next-turn logic
 │   │   ├── story.py            # after-call steps
+│   │   ├── archive.py          # list, open and delete stories
 │   │   ├── worker.py           # RQ jobs
 │   │   └── prompts/            # interviewer and story prompts
 │   └── tests/

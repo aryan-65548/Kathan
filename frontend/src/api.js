@@ -11,7 +11,8 @@ async function request(path, { timeout = TIMEOUT_MS, ...options } = {}) {
     error.status = response.status
     throw error
   }
-  return response.json()
+  // 204 means it worked and there is nothing to read.
+  return response.status === 204 ? null : response.json()
 }
 
 function postJson(path, body, options) {
@@ -57,6 +58,21 @@ export function sendTurn(callId, position, recording) {
 
 export function endCall(callId) {
   return postJson(`/calls/${callId}/end`)
+}
+
+/** Every story, newest first, including those still being prepared. */
+export function getStories() {
+  return request('/stories')
+}
+
+export function getStory(storyId) {
+  return request(`/stories/${storyId}`)
+}
+
+/** Deletes the story, the words and the recordings. This cannot be undone. */
+export function deleteStory(storyId) {
+  // An answer may still be finishing, and deleting waits for it.
+  return request(`/stories/${storyId}`, { method: 'DELETE', timeout: KATHAN_TIMEOUT_MS })
 }
 
 /** The address of one turn's recording. */

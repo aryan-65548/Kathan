@@ -1,7 +1,10 @@
 """The conversation: consent, turns, time limit and stopping."""
 
+import hashlib
 import json
+import shutil
 import sqlite3
+import uuid
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -9,7 +12,7 @@ from pathlib import Path
 
 from app.audio import prepare_for_transcription, save_original
 from app.db import connect
-from app.prompts.consent import add_ji
+from app.prompts.consent import add_ji, build_consent_message
 from app.prompts.interviewer import build_interviewer_prompt
 from app.sarvam_client import SarvamClient, SarvamError, SpendLimitReached
 
@@ -51,6 +54,38 @@ def read_call(data_dir: Path, call_id: int) -> dict:
         return _read_call(db, call_id)
 
 
+def speak_consent(
+    client: SarvamClient, data_dir: Path, call_id: int
+) -> tuple[str, bytes | None]:
+    """Return the consent message and its audio, or None if it cannot be spoken.
+
+    The audio is made once and kept with the call, so hearing it again is free.
+    """
+    call = read_call(data_dir, call_id)
+    if call["status"] != "created":
+        raise CallConflict("This call has already been answered")
+    message = build_consent_message(
+        address_as=call["address_as"],
+        family_name=call["family_name"],
+        recipients=call["recipients"],
+    )
+    # The name depends on the words, so another message is never played by mistake.
+    name = hashlib.sha256(message.encode("utf-8")).hexdigest()[:16]
+    path = audio_folder(data_dir, call_id) / f"consent-{name}.wav"
+    if path.is_file():
+        return message, path.read_bytes()
+    try:
+        audio = client.speak(message, call["language_code"])
+    except SarvamError:
+        return message, None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Rename a finished file, so a crash cannot leave half a message.
+    temporary = path.with_name(f"{uuid.uuid4().hex}.tmp")
+    temporary.write_bytes(audio)
+    temporary.replace(path)
+    return message, audio
+
+
 def answer_consent(client: SarvamClient, data_dir: Path, call_id: int, agreed: bool) -> dict:
     """Save the elder's Yes or No. The first answer is final. Yes starts the call."""
     if agreed:
@@ -70,8 +105,11 @@ def answer_consent(client: SarvamClient, data_dir: Path, call_id: int, agreed: b
     # Tapping the same button twice is fine. Changing the answer is not.
     if (call["consented_at"] is not None) != agreed:
         raise CallConflict("This call already has a different answer")
+    if not agreed:
+        # Only the spoken consent message is there. After No, nothing stays.
+        shutil.rmtree(audio_folder(data_dir, call_id), ignore_errors=True)
     if changed and agreed:
-        with _turn_lock(call_id):
+        with turn_lock(call_id):
             _open_conversation(client, data_dir, call)
     return read_call(data_dir, call_id)
 
@@ -90,7 +128,7 @@ def answer_turn(
     again returns the reply that was already made. Raises AudioError or SarvamError
     if the answer cannot be understood yet. The original recording is still kept.
     """
-    with _turn_lock(call_id):
+    with turn_lock(call_id):
         call = read_call(data_dir, call_id)
         turns = call["turns"]
         saved = turns[position] if position < len(turns) else None
@@ -106,7 +144,7 @@ def answer_turn(
 
         limit_reached = False
         if not saved:
-            folder = _audio_folder(data_dir, call_id)
+            folder = audio_folder(data_dir, call_id)
             path = save_original(recording, content_type, folder)
             pieces = prepare_for_transcription(path)
             try:
@@ -147,6 +185,12 @@ def end_call(data_dir: Path, call_id: int) -> dict:
             " WHERE id = ? AND status IN ('active', 'failed')",
             (call_id,),
         )
+        # The story exists from now on, so the family can see that it is coming.
+        db.execute(
+            "INSERT OR IGNORE INTO stories (call_id)"
+            " SELECT id FROM calls WHERE id = ? AND status = 'processing'",
+            (call_id,),
+        )
         call = _read_call(db, call_id)
     if call["status"] in ("created", "declined"):
         raise CallConflict("This call has not started")
@@ -164,14 +208,15 @@ def story_can_start(data_dir: Path, call_id: int) -> bool:
     return (
         call is not None
         and call["status"] == "processing"
-        and not _turn_lock(call_id).locked()
+        and not turn_lock(call_id).locked()
     )
 
 
 def _read_call(db: sqlite3.Connection, call_id: int) -> dict:
     call = db.execute(
-        "SELECT calls.*, elders.name AS elder_name, elders.address_as, elders.language_code"
-        " FROM calls JOIN elders ON elders.id = calls.elder_id WHERE calls.id = ?",
+        "SELECT calls.*, elders.name AS elder_name, elders.address_as, elders.language_code,"
+        " stories.id AS story_id FROM calls JOIN elders ON elders.id = calls.elder_id"
+        " LEFT JOIN stories ON stories.call_id = calls.id WHERE calls.id = ?",
         (call_id,),
     ).fetchone()
     if call is None:
@@ -281,7 +326,7 @@ def _say(client: SarvamClient, data_dir: Path, call: dict, position: int, text: 
     path = None
     try:
         audio = client.speak(text, call["language_code"])
-        path = save_original(audio, "audio/wav", _audio_folder(data_dir, call["id"]))
+        path = save_original(audio, "audio/wav", audio_folder(data_dir, call["id"]))
     except SarvamError:
         pass
     _save_turn(data_dir, call["id"], position, "kathan", text, path)
@@ -301,7 +346,7 @@ def _save_turn(
         )
 
 
-def _audio_folder(data_dir: Path, call_id: int) -> Path:
+def audio_folder(data_dir: Path, call_id: int) -> Path:
     """Each call has its own folder, so everything in it can be deleted together."""
     return data_dir / "audio" / f"call-{call_id}"
 
@@ -310,7 +355,7 @@ _turn_locks: dict[int, threading.Lock] = {}
 _turn_locks_guard = threading.Lock()
 
 
-def _turn_lock(call_id: int) -> threading.Lock:
+def turn_lock(call_id: int) -> threading.Lock:
     """One answer at a time per call, so a double send is not paid for twice."""
     with _turn_locks_guard:
         return _turn_locks.setdefault(call_id, threading.Lock())

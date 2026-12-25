@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useNavigate } from 'react-router'
 import { createCall } from '../api.js'
 
 const MAX_TOPICS = 10
@@ -81,6 +81,9 @@ export default function Setup() {
         <p className="mt-3 text-xl">
           Kathan speaks Hindi. Names sound best when you type them in Hindi letters.
         </p>
+        <Link to="/archive" className="mt-3 inline-block text-xl font-semibold underline">
+          See all stories
+        </Link>
       </header>
 
       <form onSubmit={save} className="flex flex-col gap-6">

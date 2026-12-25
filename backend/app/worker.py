@@ -39,7 +39,8 @@ def run_story(call_id: int) -> None:
     settings = load_settings()
     data_dir = settings.data_dir
     try:
-        build_story(SarvamClient(settings), data_dir, call_id)
+        # The cache would keep a family's words after their story is deleted.
+        build_story(SarvamClient(settings, use_cache=False), data_dir, call_id)
     except Exception:
         job = get_current_job()
         if job is None or not job.should_retry:

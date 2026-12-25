@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useParams } from 'react-router'
+import { Link, useParams } from 'react-router'
 import { audioUrl, getCall, getConsentMessage, saveConsent } from '../api.js'
 import Conversation from '../components/Conversation.jsx'
 import { BigButton, Screen, SmallButton } from '../components/Screen.jsx'
@@ -69,7 +69,16 @@ export default function Call() {
   if (call.status === 'active') {
     return <Conversation call={call} speaker={speaker} onChange={update} />
   }
-  return <Screen>बातचीत पूरी हुई। आपका बहुत-बहुत धन्यवाद।</Screen>
+  return (
+    <Screen>
+      <p>बातचीत पूरी हुई। आपका बहुत-बहुत धन्यवाद।</p>
+      {call.story_id && (
+        <Link to={`/story/${call.story_id}`} className="text-2xl underline">
+          कहानी देखें
+        </Link>
+      )}
+    </Screen>
+  )
 }
 
 /** The microphone is never used here. */
